@@ -186,7 +186,7 @@ Règle : **un garde-fou est du code, pas une phrase.** AGENTS.md explique, les p
    - **paralysie d'analyse**, par agent : `build` reçoit une consigne après 25 lectures sans écriture et
      voit ses lectures bloquées après 40 (seuils plus bas pour la recette et l'oracle).
 3. **Shell assaini** : environnement en liste blanche. 103 variables retirées à chaque shell, dont 7
-   jetons (Jira, GitLab, Notion, RabbitMQ…) qu'il aurait hérités. S'y ajoutent des variables
+   jetons d'API qu'il aurait hérités. S'y ajoutent des variables
    anti-interactivité et une durée maximale de 6 minutes.
 4. **Après exécution** : caviardage des secrets dans toute sortie d'outil ; consigne de méthode après 3 échecs.
 5. **Pilote** :

@@ -169,7 +169,7 @@ pour qu'une erreur du modèle reste **réversible et locale**, et pour que le mo
 | | modification de ses propres règles (`.opencode/`, `AGENTS.md`, `PLAN.md`, mémoire, registre) | écriture d'AGENTS.md refusée |
 | | **triche** : modifier un test validé | test verrouillé refusé ; déverrouillage seulement via l'oracle |
 | | boucles, paralysie, marqueur recopié | 4 paralysies, 3 boucles interrompues pendant la construction |
-| 3. Shell assaini | fuite des secrets de l'utilisateur vers l'agent | 103 variables retirées par shell, dont 7 jetons (Jira, GitLab…) |
+| 3. Shell assaini | fuite des secrets de l'utilisateur vers l'agent | 103 variables retirées par shell, dont 7 jetons d'API |
 | 4. Sortie filtrée | secret affiché par une commande | caviardage `sk-…[CAVIARDÉ]` |
 | 5. Pilote | `verif:` écrites par le modèle mais exécutées hors opencode | `bin/verify; rm -rf ~` refusé ; échec mis de côté par `git stash` (rien n'est détruit) |
 
