@@ -5,9 +5,10 @@ import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import guard from "../opencode/plugins/harness-guard.ts";
-
+// Les presets doivent venir du dépôt, pas d'un kit installé : la variable est fixée AVANT de charger le
+// plugin (un import statique serait remonté avant cette ligne et lirait ~/.config/opencode/harness).
 process.env.HARNESS_KIT_HOME = join(import.meta.dir, "..", "opencode", "harness");
+const guard = (await import("../opencode/plugins/harness-guard.ts")).default;
 
 async function load(root: string) {
   const hooks: Record<string, Function> = {};
