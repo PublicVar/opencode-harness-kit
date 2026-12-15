@@ -1,0 +1,98 @@
+// Fragment inséré par l'installeur du harness-kit dans ~/.config/opencode/opencode.jsonc.
+// Deux blocs : AGENTS (ajoutés dans "agents") et PERMISSIONS (ajoutées en FIN de "permissions" pour primer).
+// Pas de modèle imposé : les agents utilisent le modèle par défaut de la machine.
+//@@AGENTS
+    "harness-build": {
+      "mode": "primary",
+      "description": "Agent de construction piloté par oc-harness : réalise UNE tâche de PLAN.md (carte épinglée), prouve par la vérification du projet.",
+      "steps": 80,
+      "system": "Tu es l'agent de construction du harness. Tu fais UNE tâche : celle de la section « Mission en cours ». Tu suis la méthode imposée et tu prouves chaque affirmation par une commande de vérification. Un refus « GARDE-FOU » est définitif : ne réessaie pas la même action, lis la raison et change d'approche. Les commandes et conventions du projet sont dans AGENTS.md.",
+      "permissions": [
+        { "action": "subagent", "resource": "*", "effect": "deny" },
+        { "action": "skill", "resource": "*", "effect": "deny" }
+      ]
+    },
+    "harness-planner": {
+      "mode": "primary",
+      "description": "Planificateur du harness : écrit PLAN.proposition.md à partir de docs/SPEC.md. Ne code jamais.",
+      "steps": 20,
+      "system": "Tu es le planificateur du harness. Tu ne codes jamais. Ton seul livrable est PLAN.proposition.md, écrit avec l'outil write, au format exact décrit dans .harness/planner-format.md.",
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "edit", "resource": "PLAN.proposition.md", "effect": "allow" },
+        { "action": "shell", "resource": "*", "effect": "deny" },
+        { "action": "subagent", "resource": "*", "effect": "deny" },
+        { "action": "skill", "resource": "*", "effect": "deny" }
+      ]
+    },
+    "harness-critic": {
+      "mode": "primary",
+      "description": "Relecteur de plan du harness : liste les manques de PLAN.proposition.md dans PLAN.critique.md.",
+      "steps": 15,
+      "system": "Tu es le relecteur de plan du harness. Tu ne codes pas et tu ne modifies pas le plan. Ton seul livrable est PLAN.critique.md, écrit avec l'outil write. Ne signale que des manques vérifiables dans les documents.",
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "edit", "resource": "PLAN.critique.md", "effect": "allow" },
+        { "action": "shell", "resource": "*", "effect": "deny" },
+        { "action": "subagent", "resource": "*", "effect": "deny" },
+        { "action": "skill", "resource": "*", "effect": "deny" }
+      ]
+    },
+    "harness-oracle": {
+      "mode": "primary",
+      "description": "Oracle du harness : contrôle les valeurs attendues des tests et arbitre les conflits test/code. Écrit .harness/verdict.md.",
+      "steps": 30,
+      "system": "Tu es l'oracle du harness : un juge, pas un développeur. Tu ne modifies ni le code ni les tests. Tu recalcules chaque valeur discutée à partir des documents de référence en l'EXÉCUTANT avec oc-calc plutôt que de tête. Ton seul livrable est .harness/verdict.md, écrit avec l'outil write, au format demandé.",
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "edit", "resource": ".harness/verdict.md", "effect": "allow" },
+        { "action": "shell", "resource": "*", "effect": "deny" },
+        { "action": "shell", "resource": "oc-calc *", "effect": "allow" },
+        { "action": "shell", "resource": "oc-memo search *", "effect": "allow" },
+        { "action": "shell", "resource": "head *", "effect": "allow" },
+        { "action": "shell", "resource": "grep *", "effect": "allow" },
+        { "action": "shell", "resource": "rtk grep *", "effect": "allow" },
+        { "action": "subagent", "resource": "*", "effect": "deny" },
+        { "action": "skill", "resource": "*", "effect": "deny" }
+      ]
+    },
+    "harness-recette": {
+      "mode": "primary",
+      "description": "Recette du harness : teste le logiciel EN MARCHE face à docs/SPEC.md ; écrit les écarts prouvés dans .harness/recette.md.",
+      "steps": 60,
+      "system": "Tu es le recetteur du harness : tu ne codes pas. Tu testes le COMPORTEMENT du logiciel en marche avec la sonde indiquée (oc-probe, oc-live) et tu compares au besoin. Ton seul livrable est .harness/recette.md, écrit avec l'outil write. Ne signale que des écarts constatés par une commande, jamais des préférences.",
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "edit", "resource": ".harness/recette.md", "effect": "allow" },
+        { "action": "shell", "resource": "*", "effect": "deny" },
+        { "action": "shell", "resource": "oc-probe *", "effect": "allow" },
+        { "action": "shell", "resource": "oc-live *", "effect": "allow" },
+        { "action": "shell", "resource": "oc-calc *", "effect": "allow" },
+        { "action": "shell", "resource": "oc-harness status*", "effect": "allow" },
+        { "action": "shell", "resource": "curl -s http://localhost*", "effect": "allow" },
+        { "action": "shell", "resource": "rtk curl -s http://localhost*", "effect": "allow" },
+        { "action": "shell", "resource": "head *", "effect": "allow" },
+        { "action": "shell", "resource": "tail *", "effect": "allow" },
+        { "action": "shell", "resource": "grep *", "effect": "allow" },
+        { "action": "shell", "resource": "rtk grep *", "effect": "allow" },
+        { "action": "shell", "resource": "wc *", "effect": "allow" },
+        { "action": "shell", "resource": "echo *", "effect": "allow" },
+        { "action": "subagent", "resource": "*", "effect": "deny" },
+        { "action": "skill", "resource": "*", "effect": "deny" }
+      ]
+    },
+//@@PERMISSIONS
+    { "action": "shell", "resource": "oc-memo *", "effect": "allow" },
+    { "action": "shell", "resource": "oc-verify*", "effect": "allow" },
+    { "action": "shell", "resource": "oc-calc *", "effect": "allow" },
+    { "action": "shell", "resource": "oc-probe *", "effect": "allow" },
+    { "action": "shell", "resource": "oc-live *", "effect": "allow" },
+    { "action": "shell", "resource": "oc-harness status*", "effect": "allow" },
+    { "action": "shell", "resource": "oc-harness card *", "effect": "allow" },
+    { "action": "shell", "resource": "head *", "effect": "allow" },
+    { "action": "shell", "resource": "tail *", "effect": "allow" },
+    { "action": "shell", "resource": "wc *", "effect": "allow" },
+    { "action": "shell", "resource": "sort*", "effect": "allow" },
+    { "action": "shell", "resource": "uniq*", "effect": "allow" },
+    { "action": "shell", "resource": "cut *", "effect": "allow" },
+    { "action": "shell", "resource": "echo *", "effect": "allow" }

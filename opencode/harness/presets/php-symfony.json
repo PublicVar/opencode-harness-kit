@@ -1,0 +1,26 @@
+{
+  "_doc": "PHP / Symfony avec PHP sur l'hôte. Si PHP est dans un conteneur, surcharge verify.full/quick par tes wrappers (ex. bin/verify) et ajoute paths.containerRoots.",
+  "checks": [
+    { "name": "syntaxe PHP", "cmd": "find src tests -name '*.php' -print0 2>/dev/null | xargs -0 -r -n1 php -l 2>&1 | grep -v '^No syntax errors' || true", "okIfEmpty": true, "quick": true, "if": "src" },
+    { "name": "lint:container", "cmd": "php bin/console lint:container", "quick": true, "if": "bin/console" },
+    { "name": "lint:yaml", "cmd": "php bin/console lint:yaml config --parse-tags", "quick": true, "if": "config" },
+    { "name": "lint:twig", "cmd": "php bin/console lint:twig templates", "quick": true, "if": "templates" },
+    { "name": "phpstan (niveau 6)", "cmd": "vendor/bin/phpstan analyse src --level=6 --no-progress --error-format=raw --memory-limit=1G", "if": "vendor/bin/phpstan" },
+    { "name": "phpunit", "cmd": "vendor/bin/phpunit --no-progress --colors=never", "if": "vendor/bin/phpunit" }
+  ],
+  "hygiene": {
+    "rootAllow": ["^importmap\\.php$", "^symfony\\.lock$", "^phpunit\\.(dist\\.)?xml(\\.dist)?$"],
+    "scanDirs": ["src", "tests", "templates", "config", "public", "assets"],
+    "deadCode": { "sourceDirs": ["src"], "refDirs": ["src", "templates", "tests", "config"], "languages": ["php"] }
+  },
+  "paths": { "tests": ["tests/"] },
+  "verifAllow": [
+    "^(php )?bin/console (lint|debug):[\\w:-]+( [\\w:.\\/=-]+)*$",
+    "^(php )?vendor/bin/phpunit( [\\w:.\\/=\\\\-]+)*$",
+    "^oc-live \\/[\\w\\/-]* '\\{[^'`$;<>|]*\\}'( --(grep|absent) \"[^\"`$;<>]*\")*$"
+  ],
+  "commandList": { "prefix": "bin/console ", "list": "php bin/console list --raw" },
+  "packages": { "composer": ["^symfony/", "^twig/", "^phpunit/", "^phpstan/", "^doctrine/", "^psr/"] },
+  "probe": { "cmd": "oc-live", "usage": "oc-live /page '{\"propriete\":valeur}' --grep \"doit apparaître\" --absent \"ne doit pas apparaître\" (composants Symfony UX Live ; pages simples : oc-probe http://localhost:PORT/chemin --grep …)" },
+  "opencode": { "allowShell": ["php bin/console *", "bin/console *", "vendor/bin/phpunit*", "vendor/bin/phpstan*", "composer *", "php -l *", "oc-live *", "oc-probe *"] }
+}

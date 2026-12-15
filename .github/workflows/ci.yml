@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Syntaxe des outils et de l'installeur
+        run: |
+          node --check install.mjs
+          node --check opencode/harness/lib/config.mjs
+          for f in opencode/harness/bin/*; do node --check "$f"; done
+          sh -n install.sh
+
+      - name: Tests des garde-fous
+        run: bun test tests/
+
+      - name: Installation, réinstallation et désinstallation sur une config jetable
+        run: |
+          set -e
+          T=$(mktemp -d)
+          mkdir -p "$T/oc" "$T/bin"
+          printf '{\n  "$schema": "https://opencode.ai/config.json",\n  "permissions": [\n    { "action": "read", "resource": "*", "effect": "allow" }\n  ]\n}\n' > "$T/oc/opencode.jsonc"
+          cp "$T/oc/opencode.jsonc" "$T/pristine.jsonc"
+          export OPENCODE_CONFIG_HOME="$T/oc" HARNESS_BIN_DIR="$T/bin"
+          node install.mjs
+          node install.mjs
+          test "$(grep -c '>>> harness-kit' "$T/oc/opencode.jsonc")" = 2
+          test -x "$T/bin/oc-harness"
+          "$T/bin/oc-calc" '2 * (3 + 4)' | grep -q 14
+          node install.mjs --uninstall
+          diff "$T/pristine.jsonc" "$T/oc/opencode.jsonc"
+          rm -rf "$T/oc" && mkdir "$T/oc"
+          node install.mjs
+          test -f "$T/oc/opencode.jsonc"

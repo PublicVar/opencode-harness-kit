@@ -1,0 +1,90 @@
+{
+  "_doc": "Node.js / TypeScript : scripts npm s'ils existent (lint, typecheck, test), sinon node --test.",
+  "checks": [
+    {
+      "name": "syntaxe JS",
+      "cmd": "find src lib -name '*.js' -o -name '*.mjs' 2>/dev/null | xargs -r -n1 node --check",
+      "quick": true,
+      "if": "package.json"
+    },
+    {
+      "name": "typecheck",
+      "cmd": "npm run --if-present typecheck --silent",
+      "quick": true,
+      "if": "package.json"
+    },
+    {
+      "name": "lint",
+      "cmd": "npm run --if-present lint --silent",
+      "quick": true,
+      "if": "package.json"
+    },
+    {
+      "name": "tests",
+      "cmd": "if node -e \"process.exit(require('./package.json').scripts?.test ? 0 : 1)\"; then npm test --silent; else node --test; fi",
+      "if": "package.json"
+    }
+  ],
+  "hygiene": {
+    "scanDirs": [
+      "src",
+      "lib",
+      "test",
+      "tests"
+    ],
+    "deadCode": {
+      "sourceDirs": [
+        "src",
+        "lib"
+      ],
+      "refDirs": [
+        "src",
+        "lib",
+        "test",
+        "tests",
+        "bin"
+      ],
+      "languages": [
+        "js",
+        "ts"
+      ]
+    }
+  },
+  "paths": {
+    "tests": [
+      "test/",
+      "tests/",
+      "src/"
+    ]
+  },
+  "verifAllow": [
+    "^npm (run )?test( -- [\\w.\\/=:-]+)*$",
+    "^npm run [\\w:-]+$",
+    "^node --test( [\\w.\\/-]+)*$",
+    "^npx (vitest|jest) run( [\\w.\\/=:-]+)*$",
+    "^oc-probe run( --(grep|absent|status) \"[^\"`$;<>]*\")* -- node [\\w./-]+( [\\w.,%-]+)*$"
+  ],
+  "probe": {
+    "cmd": "oc-probe",
+    "usage": "HTTP : oc-probe http://localhost:PORT/chemin --grep \"motif\" ; CLI : oc-probe run --grep \"motif\" --absent \"motif\" -- node src/cli.js <args>",
+    "allow": [
+      "^node (src|bin)/[\\w./-]+\\.m?js( [\\w.,%-]+)*$"
+    ]
+  },
+  "opencode": {
+    "allowShell": [
+      "npm test*",
+      "npm run *",
+      "node --test*",
+      "node --check *",
+      "npx vitest*",
+      "npx jest*",
+      "npx tsc*",
+      "npm install",
+      "npm ci",
+      "npm i *",
+      "npm install *",
+      "oc-probe *"
+    ]
+  }
+}

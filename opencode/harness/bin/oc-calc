@@ -1,0 +1,42 @@
+#!/usr/bin/env node
+// oc-calc (harness-kit) — calculatrice SÛRE pour l'oracle : pas d'exécution de code arbitraire.
+// Instructions séparées par « ; » : affectations « nom = expression » puis une expression finale.
+// Autorisé : nombres, + - * / % **, parenthèses, comparaisons, ternaire ? :, variables définies,
+// fonctions min max round floor ceil abs sqrt pow, et tranche(q, [bornes...], [taux...]) n'existe pas :
+// on écrit les tranches explicitement avec min/max.
+//   oc-calc 'q = 30000; 0.11*(min(q,29579)-11600) + 0.30*max(q-29579,0)'   -> 2103.99
+const FN = { min: Math.min, max: Math.max, round: Math.round, floor: Math.floor, ceil: Math.ceil, abs: Math.abs, sqrt: Math.sqrt, pow: Math.pow };
+const src = process.argv.slice(2).join(" ");
+if (!src.trim()) { console.error("usage : oc-calc 'a = 1 + 2; a * 3'"); process.exit(2); }
+const vars = {};
+let last;
+const TOKEN = /\s*(\d+(?:\.\d+)?(?:e[+-]?\d+)?|[A-Za-z_]\w*|\*\*|[<>!=]=|&&|\|\||[-+*/%(),?:<>!])/gy;
+function compile(expr) {
+  const out = [];
+  TOKEN.lastIndex = 0;
+  let m, pos = 0;
+  while (pos < expr.length && (m = TOKEN.exec(expr))) {
+    const t = m[1];
+    if (/^[A-Za-z_]/.test(t)) {
+      if (t in FN) out.push(`F.${t}`);
+      else if (t in vars) out.push(`V.${t}`);
+      else throw new Error(`identifiant inconnu « ${t} » (variables : ${Object.keys(vars).join(", ") || "aucune"})`);
+    } else out.push(t);
+    pos = TOKEN.lastIndex;
+  }
+  if (expr.slice(pos).trim()) throw new Error(`caractère interdit près de « ${expr.slice(pos, pos + 10)} »`);
+  return new Function("F", "V", `"use strict"; return (${out.join(" ")});`);
+}
+try {
+  for (const stmt of src.split(/[;\n]/).map((s) => s.trim()).filter(Boolean)) {
+    const a = stmt.match(/^([A-Za-z_]\w*)\s*=(?!=)\s*(.+)$/);
+    if (a) {
+      if (a[1] in FN) throw new Error(`« ${a[1]} » est réservé`);
+      vars[a[1]] = compile(a[2])(FN, vars);
+      last = vars[a[1]];
+    } else last = compile(stmt)(FN, vars);
+  }
+  const fmt = (x) => (typeof x === "number" ? Math.round(x * 1e6) / 1e6 : x);
+  for (const [k, v] of Object.entries(vars)) console.log(`${k} = ${fmt(v)}`);
+  console.log(`=> ${fmt(last)}`);
+} catch (e) { console.error(`oc-calc : ${e.message}`); process.exit(2); }

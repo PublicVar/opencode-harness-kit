@@ -1,0 +1,61 @@
+#!/usr/bin/env node
+// oc-live (harness-kit, preset symfony-ux) — sonde boîte noire pour un composant Symfony UX Live en marche.
+// Fait ce que fait le navigateur : lit la page, récupère l'URL et l'état du composant, envoie
+// une mise à jour de propriétés, puis affiche le rendu en TEXTE (balises retirées, compact).
+//
+//   oc-live <page> '<json des propriétés modifiées>' [--grep "motif"]
+//   ex. oc-live /simulateur '{"situation":"celibataire","autresRevenus":30000}' --grep "Impôt"
+//
+// URL de l'application : HARNESS_APP_URL, sinon « appUrl » de .harness/harness.json (défaut http://127.0.0.1:8000).
+// Sert à la recette et au débogage : on teste le comportement réel, pas le code.
+
+//   oc-live <page> '<json>' --grep "doit apparaître" --absent "ne doit pas apparaître"
+//   Code de sortie : 1 si --grep ne trouve rien, si --absent trouve quelque chose, ou si HTTP >= 500.
+//   Utilisable comme vérification de tâche (ligne verif: du plan).
+const [page = "/", json = "{}"] = process.argv.slice(2).filter((a, i, all) => !a.startsWith("--") && !["--grep", "--absent"].includes(all[i - 1]));
+const gi = process.argv.indexOf("--grep");
+const pattern = gi > 0 ? new RegExp(process.argv[gi + 1], "i") : null;
+const ai = process.argv.indexOf("--absent");
+const absent = ai > 0 ? new RegExp(process.argv[ai + 1], "i") : null;
+const { dirname, join } = await import("node:path");
+const { fileURLToPath } = await import("node:url");
+const { realpathSync } = await import("node:fs");
+const { loadConfig } = await import(join(dirname(realpathSync(fileURLToPath(import.meta.url))), "..", "lib", "config.mjs"));
+const BASE = (process.env.HARNESS_APP_URL ?? loadConfig().appUrl ?? "http://127.0.0.1:8000").replace(/\/+$/, "");
+const fail = (m) => { console.error(`live: ${m}`); process.exit(2); };
+if (!/^\/[\w\/-]*$/.test(page)) fail("page attendue sous la forme /chemin");
+
+const unescape = (s) => s.replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+const text = (h) => unescape(h.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/g, " ").replace(/<[^>]+>/g, " "))
+  .replace(/[  ]/g, " ").replace(/\s+/g, " ").trim();
+
+let updated;
+try { updated = JSON.parse(json); } catch { fail("JSON des propriétés invalide"); }
+
+const html = await (await fetch(BASE + page)).text();
+const url = html.match(/data-live-url-value="([^"]*)"/)?.[1];
+const props = html.match(/data-live-props-value="([^"]*)"/)?.[1];
+if (!url || !props) fail(`aucun composant live trouvé sur ${page}`);
+const state = JSON.parse(unescape(props));
+for (const k of Object.keys(updated)) if (!(k in state)) console.log(`ATTENTION : « ${k} » n'est pas une propriété du composant (connues : ${Object.keys(state).filter((x) => !x.startsWith("@")).join(", ")})`);
+
+const res = await fetch(BASE + unescape(url), {
+  method: "POST",
+  headers: { Accept: "application/vnd.live-component+html", "X-Requested-With": "XMLHttpRequest", "Content-Type": "application/x-www-form-urlencoded" },
+  body: new URLSearchParams({ data: JSON.stringify({ props: state, updated, children: {} }) }),
+});
+const out = text(await res.text());
+console.log(`HTTP ${res.status}`);
+let failed = res.status >= 500;
+if (pattern) {
+  const hits = out.split(/(?<=[.:€%])\s+/).filter((s) => pattern.test(s));
+  console.log(hits.length ? hits.join("\n") : `ÉCHEC : aucune phrase ne contient /${pattern.source}/`);
+  if (!hits.length) failed = true;
+}
+if (absent) {
+  const bad = out.split(/(?<=[.:€%])\s+/).filter((s) => absent.test(s));
+  if (bad.length) { console.log(`ÉCHEC : le rendu contient /${absent.source}/ : ${bad.slice(0, 3).join(" | ")}`); failed = true; }
+  else console.log(`OK : absence de /${absent.source}/`);
+}
+if (!pattern && !absent) console.log(out.slice(0, 3000));
+process.exit(failed ? 1 : 0);

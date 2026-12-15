@@ -1,0 +1,285 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "harness-kit : du besoin au logiciel vérifié",
+    "quality_profile": "showcase",
+    "output": "docs/diagrams/harness-run.html"
+  },
+  "lanes": [
+    {
+      "id": "human",
+      "label": "Humain"
+    },
+    {
+      "id": "driver",
+      "label": "Pilote oc-harness (déterministe)"
+    },
+    {
+      "id": "agents",
+      "label": "Agents opencode (modèle)"
+    },
+    {
+      "id": "judges",
+      "label": "Porte et juges",
+      "variant": "exception"
+    }
+  ],
+  "phases": [
+    {
+      "id": "ph_setup",
+      "label": "Préparer",
+      "fromCol": 0,
+      "toCol": 0
+    },
+    {
+      "id": "ph_plan",
+      "label": "Planifier",
+      "fromCol": 1,
+      "toCol": 2,
+      "variant": "emphasis"
+    },
+    {
+      "id": "ph_build",
+      "label": "Construire tâche par tâche",
+      "fromCol": 3,
+      "toCol": 4,
+      "variant": "emphasis"
+    },
+    {
+      "id": "ph_accept",
+      "label": "Recetter",
+      "fromCol": 5,
+      "toCol": 5,
+      "variant": "dashed"
+    }
+  ],
+  "mainPath": [
+    "init",
+    "spec",
+    "planner",
+    "critic",
+    "planfile",
+    "card",
+    "build",
+    "gate",
+    "commit",
+    "recette"
+  ],
+  "nodes": [
+    {
+      "id": "init",
+      "lane": "human",
+      "col": 0,
+      "type": "external",
+      "label": "oc-harness init",
+      "sublabel": "preset de stack",
+      "width": 140
+    },
+    {
+      "id": "spec",
+      "lane": "human",
+      "col": 1,
+      "type": "external",
+      "label": "docs/SPEC.md",
+      "sublabel": "besoin + exemples",
+      "width": 140
+    },
+    {
+      "id": "escalade",
+      "lane": "judges",
+      "col": 3,
+      "type": "external",
+      "label": "Escalade humaine",
+      "sublabel": "travail en git stash",
+      "width": 140
+    },
+    {
+      "id": "planfile",
+      "lane": "driver",
+      "col": 2,
+      "type": "backend",
+      "label": "PLAN.md validé",
+      "sublabel": "format, ≤ 4 fichiers",
+      "width": 140
+    },
+    {
+      "id": "card",
+      "lane": "driver",
+      "col": 3,
+      "type": "backend",
+      "label": "Carte de tâche",
+      "sublabel": "session neuve",
+      "tag": "mémoire ciblée",
+      "width": 140
+    },
+    {
+      "id": "commit",
+      "lane": "driver",
+      "col": 5,
+      "type": "database",
+      "label": "Commit + journal",
+      "sublabel": "test verrouillé",
+      "width": 140
+    },
+    {
+      "id": "planner",
+      "lane": "agents",
+      "col": 1,
+      "type": "backend",
+      "label": "harness-planner",
+      "sublabel": "rédige le plan",
+      "width": 140
+    },
+    {
+      "id": "critic",
+      "lane": "agents",
+      "col": 2,
+      "type": "backend",
+      "label": "harness-critic",
+      "sublabel": "cherche les manques",
+      "width": 140
+    },
+    {
+      "id": "build",
+      "lane": "agents",
+      "col": 3,
+      "type": "backend",
+      "label": "harness-build",
+      "sublabel": "une seule tâche",
+      "width": 140
+    },
+    {
+      "id": "recette",
+      "lane": "agents",
+      "col": 5,
+      "type": "backend",
+      "label": "harness-recette",
+      "sublabel": "sonde boîte noire",
+      "width": 140
+    },
+    {
+      "id": "gate",
+      "lane": "judges",
+      "col": 4,
+      "type": "security",
+      "label": "Porte de qualité",
+      "sublabel": "verif + livrables",
+      "tag": "décide, pas le modèle",
+      "width": 140
+    },
+    {
+      "id": "oracle",
+      "lane": "judges",
+      "col": 5,
+      "type": "security",
+      "label": "harness-oracle",
+      "sublabel": "recalcule (oc-calc)",
+      "width": 140
+    }
+  ],
+  "edges": [
+    {
+      "id": "e_init_spec",
+      "from": "init",
+      "to": "spec"
+    },
+    {
+      "id": "e_spec_planner",
+      "from": "spec",
+      "to": "planner",
+      "label": "plan",
+      "variant": "emphasis"
+    },
+    {
+      "id": "e_planner_critic",
+      "from": "planner",
+      "to": "critic"
+    },
+    {
+      "id": "e_critic_plan",
+      "from": "critic",
+      "to": "planfile",
+      "label": "révisé"
+    },
+    {
+      "id": "e_plan_card",
+      "from": "planfile",
+      "to": "card"
+    },
+    {
+      "id": "e_card_build",
+      "from": "card",
+      "to": "build",
+      "variant": "emphasis"
+    },
+    {
+      "id": "e_build_gate",
+      "from": "build",
+      "to": "gate"
+    },
+    {
+      "id": "e_gate_commit",
+      "from": "gate",
+      "to": "commit",
+      "label": "vert",
+      "variant": "emphasis"
+    },
+    {
+      "id": "e_gate_oracle",
+      "from": "gate",
+      "to": "oracle",
+      "label": "tests",
+      "variant": "security",
+      "role": "branch"
+    },
+    {
+      "id": "e_gate_retry",
+      "from": "gate",
+      "to": "card",
+      "label": "rouge : essai suivant",
+      "variant": "dashed",
+      "role": "return"
+    },
+    {
+      "id": "e_gate_escalade",
+      "from": "gate",
+      "to": "escalade",
+      "label": "3 essais + fusion",
+      "variant": "security",
+      "role": "error"
+    },
+    {
+      "id": "e_commit_recette",
+      "from": "commit",
+      "to": "recette",
+      "label": "plan fini"
+    },
+    {
+      "id": "e_recette_card",
+      "from": "recette",
+      "to": "card",
+      "label": "écart prouvé",
+      "variant": "dashed",
+      "role": "return"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Ce que fait le modèle",
+      "items": [
+        "Planifier, critiquer, coder une tâche",
+        "Juger un test (oracle), recetter"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Ce que décide le harness",
+      "items": [
+        "Fin de tâche : la porte, jamais le modèle",
+        "Commit, retour arrière, fusion, escalade"
+      ]
+    }
+  ]
+}

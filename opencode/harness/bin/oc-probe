@@ -1,0 +1,56 @@
+#!/usr/bin/env node
+// oc-probe (harness-kit) — sonde HTTP boîte noire, utilisable comme vérification (ligne verif:).
+//   oc-probe http://localhost:8000/chemin [--method POST --data '{"a":1}'] [--grep "motif"] [--absent "motif"] [--status 200]
+//   oc-probe run [--grep "motif"] [--absent "motif"] [--status 0] -- <commande> [args...]
+//     (application en ligne de commande ; la commande doit correspondre à probe.allow de .harness/harness.json)
+// Affiche le texte de la réponse (balises HTML retirées) ou seulement les phrases qui correspondent.
+// Code de sortie 1 si : --grep ne trouve rien, --absent trouve quelque chose, statut différent de --status
+// (par défaut : tout statut >= 500 est un échec). Seuls localhost / 127.0.0.1 sont permis.
+const args = process.argv.slice(2);
+const opt = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined; };
+const fail = (m) => { console.error(`oc-probe : ${m}`); process.exit(2); };
+if (args[0] === "run") {
+  const { spawnSync } = await import("node:child_process");
+  const { dirname, join } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const { loadConfig, projectRoot, rx } = await import(join(dirname(fileURLToPath(import.meta.url)), "..", "lib", "config.mjs"));
+  const sep = args.indexOf("--");
+  if (sep < 0) fail("usage : oc-probe run [--grep m] [--absent m] [--status 0] -- <commande> [args]");
+  const command = args.slice(sep + 1);
+  const root = projectRoot(); const cfg = loadConfig(root);
+  const line = command.join(" ");
+  const allow = (cfg.probe?.allow ?? []).map((s) => rx(s));
+  if (!allow.some((re) => re.test(line))) fail(`commande non autorisée pour la sonde : « ${line} » (probe.allow de .harness/harness.json)`);
+  const r = spawnSync(command[0], command.slice(1), { cwd: root, encoding: "utf8", timeout: 60000, env: { PATH: process.env.PATH, HOME: process.env.HOME, LANG: process.env.LANG ?? "C.UTF-8", NO_COLOR: "1", CI: "1" } });
+  // Sortie CLI : on garde les lignes (un « Libellé: valeur » reste sur sa ligne).
+  const out = ((r.stdout ?? "") + (r.stderr ?? "")).replace(/[ \t]+/g, " ").trim();
+  console.log(`EXIT ${r.status}`);
+  const pre = args.slice(1, sep);
+  const o = (n) => { const i = pre.indexOf(n); return i >= 0 ? pre[i + 1] : undefined; };
+  let failed = o("--status") !== undefined ? String(r.status) !== o("--status") : false;
+  const sentences = out.split(/\n/).map((l) => l.trim()).filter(Boolean);
+  if (o("--grep")) { const h = sentences.filter((s) => new RegExp(o("--grep"), "i").test(s)); console.log(h.length ? h.slice(0, 20).join("\n") : `ÉCHEC : aucune sortie ne contient /${o("--grep")}/`); if (!h.length) failed = true; }
+  if (o("--absent")) { const b = sentences.filter((s) => new RegExp(o("--absent"), "i").test(s)); if (b.length) { console.log(`ÉCHEC : la sortie contient /${o("--absent")}/`); failed = true; } else console.log(`OK : absence de /${o("--absent")}/`); }
+  if (!o("--grep") && !o("--absent")) console.log(sentences.join("\n").slice(0, 3000));
+  process.exit(failed ? 1 : 0);
+}
+const url = args.find((a) => /^https?:\/\//.test(a));
+if (!url) fail("URL attendue (http://localhost:PORT/...)");
+if (!/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/.test(url)) fail("seuls localhost et 127.0.0.1 sont permis");
+const method = opt("--method") ?? (opt("--data") ? "POST" : "GET");
+const data = opt("--data");
+const res = await fetch(url, { method, body: data, headers: data ? { "Content-Type": /^\s*[{[]/.test(data) ? "application/json" : "application/x-www-form-urlencoded" } : {} })
+  .catch((e) => fail(`connexion impossible : ${e.message}`));
+const body = await res.text();
+const text = body.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/g, " ").replace(/<[^>]+>/g, " ")
+  .replace(/&nbsp;|&#160;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#0?39;/g, "'")
+  .replace(/[  ]/g, " ").replace(/\s+/g, " ").trim();
+// HTML : on découpe en phrases sans couper après « : » (« Libellé : valeur » reste entier).
+const sentences = text.split(/(?<=[.;!?€%])\s+/);
+console.log(`HTTP ${res.status}`);
+let failed = opt("--status") ? String(res.status) !== opt("--status") : res.status >= 500;
+const g = opt("--grep"), a = opt("--absent");
+if (g) { const hits = sentences.filter((s) => new RegExp(g, "i").test(s)); console.log(hits.length ? hits.slice(0, 20).join("\n") : `ÉCHEC : aucune phrase ne contient /${g}/`); if (!hits.length) failed = true; }
+if (a) { const bad = sentences.filter((s) => new RegExp(a, "i").test(s)); if (bad.length) { console.log(`ÉCHEC : la réponse contient /${a}/ : ${bad.slice(0, 3).join(" | ")}`); failed = true; } else console.log(`OK : absence de /${a}/`); }
+if (!g && !a) console.log(text.slice(0, 3000));
+process.exit(failed ? 1 : 0);

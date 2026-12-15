@@ -1,0 +1,607 @@
+#!/usr/bin/env node
+// oc-harness (harness-kit) — pilote déterministe au-dessus d'opencode, pour n'importe quel projet.
+//
+// Principe : le modèle propose, des mécanismes déterministes disposent.
+//   - une session opencode NEUVE par tentative (contexte propre), carte de tâche épinglée ;
+//   - une porte de qualité décide si une tâche est finie (verif de la tâche + vérification du projet
+//     + livrables déclarés présents et modifiés) ;
+//   - un oracle indépendant contrôle les valeurs attendues des nouveaux tests avant verrouillage, et
+//     arbitre quand un test verrouillé échoue (le registre de déverrouillage est tenu par le pilote) ;
+//   - échec : essai 2 avec la sortie exacte, essai 3 depuis l'état propre (git stash), puis fusion
+//     avec la tâche suivante (interblocage d'ordre), puis escalade humaine ;
+//   - recette : un agent compare le logiciel EN MARCHE au besoin ; un écart doit être prouvé, un RAS aussi.
+// Le pilote n'écrit jamais de code : tout passe par opencode et son modèle.
+//
+//   oc-harness init [--preset php-symfony|node|python|generic] [--force]
+//   oc-harness plan [--force] [--no-critique]
+//   oc-harness run [--only T05] [--from T05] [--attempts 3] [--keep-going] [--retry-blocked]
+//                  [--no-merge] [--no-oracle] [--no-repair] [--timeout MIN]
+//   oc-harness recette [--rounds 2] [...options de run]
+//   oc-harness status | card T05 | config
+
+import { spawnSync } from "node:child_process";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+const { KIT_HOME, loadConfig, projectRoot, rx } = await import(join(dirname(fileURLToPath(import.meta.url)), "..", "lib", "config.mjs"));
+
+const argv = process.argv.slice(2);
+const opt = (n, d) => { const i = argv.indexOf(n); return i >= 0 ? argv[i + 1] : d; };
+const flag = (n) => argv.includes(n);
+const cmd = argv[0] ?? "status";
+
+const ROOT = projectRoot();
+const H = join(ROOT, ".harness");
+const PLAN = join(ROOT, "PLAN.md");
+const TASK = join(H, "task.md");
+const RUNS = join(H, "runs");
+const LOGS = join(H, "logs");
+const PROPOSAL = join(ROOT, "PLAN.proposition.md");
+const CRIT = join(ROOT, "PLAN.critique.md");
+const VERDICT = join(H, "verdict.md");
+const RECETTE = join(H, "recette.md");
+const UNLOCKED = join(H, "unlocked.json");
+
+const sh = (c, o = {}) => spawnSync("bash", ["-lc", c], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 << 20, ...o });
+const say = (s) => console.log(`[harness] ${s}`);
+const tail = (s, n = 40) => String(s ?? "").split("\n").filter((l) => l.trim()).slice(-n).join("\n");
+const head = (s, n = 40) => String(s ?? "").split("\n").filter((l) => l.trim()).slice(0, n).join("\n");
+const q = (s) => JSON.stringify(s);
+
+// ================================================================= init
+if (cmd === "init") {
+  const detect = () => {
+    if (existsSync(join(ROOT, "composer.json")) || existsSync(join(ROOT, "app", "composer.json"))) return "php-symfony";
+    if (existsSync(join(ROOT, "package.json"))) return "node";
+    if (["pyproject.toml", "requirements.txt", "setup.py"].some((f) => existsSync(join(ROOT, f)))) return "python";
+    return "generic";
+  };
+  const preset = opt("--preset", detect());
+  if (!existsSync(join(KIT_HOME, "presets", `${preset}.json`))) { say(`preset inconnu : ${preset}`); process.exit(2); }
+  mkdirSync(join(H, "memory"), { recursive: true });
+  const cfgFile = join(H, "harness.json");
+  if (!existsSync(cfgFile) || flag("--force")) {
+    writeFileSync(cfgFile, JSON.stringify({ preset, docs: { spec: "docs/SPEC.md", knowledge: [], examples: null } }, null, 2) + "\n");
+    say(`.harness/harness.json créé (preset ${preset}). Complète-le : docs, paquets autorisés, sonde, checks.`);
+  }
+  // Config opencode du projet : réglages de contexte du harness + liste blanche shell de la stack.
+  const ocFile = join(ROOT, ".opencode", "opencode.jsonc");
+  if (!existsSync(ocFile)) {
+    const p = JSON.parse(readFileSync(join(KIT_HOME, "presets", `${preset}.json`), "utf8"));
+    const allow = ["git status*", "git diff*", "git log*", "git show*", "ls*", "mkdir *", "rm *", "mv *", "cp *",
+      "oc-verify*", "oc-memo *", "oc-calc *", "oc-probe *", "oc-harness status*",
+      "rtk git status*", "rtk git diff*", "rtk git log*", "rtk git show*", "rtk ls*", "rtk grep *",
+      "head *", "tail *", "grep *", "wc *", "sort*", "uniq*", "cut *", "echo *", ...(p.opencode?.allowShell ?? [])];
+    const rules = [
+      { action: "read", resource: "*", effect: "allow" }, { action: "edit", resource: "*", effect: "allow" },
+      { action: "shell", resource: "*", effect: "ask" },
+      ...allow.map((r) => ({ action: "shell", resource: r, effect: "allow" })),
+      { action: "shell", resource: "rm -r*", effect: "deny" }, { action: "shell", resource: "git push*", effect: "deny" },
+      { action: "edit", resource: ".opencode/*", effect: "deny" },
+    ];
+    mkdirSync(dirname(ocFile), { recursive: true });
+    writeFileSync(ocFile, `// Généré par oc-harness init (preset ${preset}). Complète la liste blanche shell selon ton projet.
+// En pilotage automatique, toute commande non listée est refusée (« ask » devient un refus).
+${JSON.stringify({
+  $schema: "https://opencode.ai/config.json",
+  tool_output: { max_lines: 200, max_bytes: 8000 },
+  compaction: { auto: true, buffer: "50%", keep: { tokens: 8000 } },
+  permissions: rules,
+}, null, 2)}
+`);
+    say(".opencode/opencode.jsonc créé (liste blanche shell de la stack)");
+  }
+  const T = join(KIT_HOME, "templates");
+  const copyIfAbsent = (src, dst) => { if (!existsSync(dst)) { mkdirSync(dirname(dst), { recursive: true }); copyFileSync(src, dst); say(`${dst.slice(ROOT.length + 1)} créé`); } };
+  copyIfAbsent(join(T, "planner-format.md"), join(H, "planner-format.md"));
+  copyIfAbsent(join(T, "AGENTS.md"), join(ROOT, "AGENTS.md"));
+  copyIfAbsent(join(T, "SPEC.md"), join(ROOT, "docs", "SPEC.md"));
+  const gi = join(ROOT, ".gitignore");
+  const lines = [".harness/logs/", ".harness/runs/", ".harness/task.md", ".harness/verdict.md", ".harness/recette.md", ".harness/unlocked.json", "PLAN.proposition.md", "PLAN.critique.md"];
+  const cur = existsSync(gi) ? readFileSync(gi, "utf8") : "";
+  const add = lines.filter((l) => !cur.split("\n").includes(l));
+  if (add.length) { appendFileSync(gi, (cur && !cur.endsWith("\n") ? "\n" : "") + "# harness-kit\n" + add.join("\n") + "\n"); say(".gitignore complété"); }
+  if (sh("git rev-parse --is-inside-work-tree").status !== 0) { sh("git init -q"); say("dépôt git initialisé (le pilote committe chaque tâche validée)"); }
+  say("Étapes suivantes : écris docs/SPEC.md (le besoin), ajuste AGENTS.md et .harness/harness.json, committe, puis « oc-harness plan ».");
+  process.exit(0);
+}
+
+const cfg = loadConfig(ROOT);
+if (!cfg.enabled && cmd !== "config") { say(`pas de projet harness ici (${ROOT}) : lance « oc-harness init ».`); process.exit(2); }
+for (const d of [RUNS, LOGS]) mkdirSync(d, { recursive: true });
+const ATTEMPTS = +opt("--attempts", cfg.run.attempts);
+const TIMEOUT_MIN = +opt("--timeout", cfg.run.timeoutMin);
+const A = cfg.agents;
+const VERIFY_FULL = cfg.verify.full, VERIFY_QUICK = cfg.verify.quick;
+const DROOT = cfg.paths.deliverableRoot ?? "";
+const log = (o) => appendFileSync(join(LOGS, "driver.jsonl"), JSON.stringify({ ts: new Date().toISOString(), ...o }) + "\n");
+const docsList = () => [cfg.docs.spec, ...(cfg.docs.knowledge ?? [])].filter(Boolean).join(", ");
+
+if (cmd === "config") { console.log(JSON.stringify(cfg, null, 2)); process.exit(0); }
+
+// ================================================================= plan (fichier)
+function parsePlan(file = PLAN) {
+  if (!existsSync(file)) return [];
+  const tasks = []; let cur = null;
+  readFileSync(file, "utf8").split("\n").forEach((line, i) => {
+    const m = line.match(/^- \[( |x|!)\] (T\d+)\s+(.*)$/);
+    if (m) { cur = { state: m[1], id: m[2], title: m[3].trim(), line: i, body: [], verif: [], files: [], docs: [] }; tasks.push(cur); return; }
+    if (cur && /^\s{2,}\S/.test(line)) {
+      const t = line.trim();
+      const kv = t.match(/^(verif|fichiers|files|docs):\s*(.*)$/);
+      if (kv) ({ verif: cur.verif, fichiers: cur.files, files: cur.files, docs: cur.docs })[kv[1]].push(kv[2]);
+      else cur.body.push(t);
+    } else if (cur && line.trim() && !/^\s/.test(line)) cur = null;
+  });
+  return tasks;
+}
+function mark(task, state) {
+  const lines = readFileSync(PLAN, "utf8").split("\n");
+  for (const ln of task.lines ?? [task.line]) lines[ln] = lines[ln].replace(/^- \[( |x|!)\]/, `- [${state}]`);
+  writeFileSync(PLAN, lines.join("\n"));
+}
+const merge = (a, b) => ({
+  state: " ", id: `${a.id}+${b.id}`, title: `${a.title} + ${b.title}`, line: a.line, lines: [a.line, b.line],
+  body: [...a.body, `Puis (${b.id}) : ${b.title}`, ...b.body], files: [...a.files, ...b.files],
+  verif: [...new Set([...a.verif, ...b.verif])].filter((v) => v.trim() !== VERIFY_QUICK), docs: [...new Set([...a.docs, ...b.docs])],
+});
+
+// ================================================================= git
+const git = (a) => sh(`git ${a}`);
+const dirty = () => git("status --porcelain").stdout.trim();
+function commit(msg) {
+  git("add -A");
+  return sh("git commit -q -F -", { input: `${msg}\n\nGenerated-By: harness-kit (opencode + ${cfg.modelName ?? "modèle local"})\n` }).status === 0;
+}
+function shelve(label) { if (dirty()) sh(`git stash push -u -q -m ${q("harness: " + label)}`); }
+
+// ================================================================= verif réalisables et sûres
+// Les lignes « verif: » sont écrites par le modèle mais exécutées par le pilote, hors des garde-fous
+// d'opencode : liste blanche (config verifAllow), aucun métacaractère shell hors guillemets.
+const VERIF_RE = [VERIFY_FULL, VERIFY_QUICK].filter(Boolean).map((c) => new RegExp(`^${c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`)).concat(cfg.verifAllow.map((s) => rx(s)));
+const unsafeVerif = (v) => !VERIF_RE.some((re) => re.test(v.trim())) || /[;|`$<>]|&&/.test(v.replace(/"[^"]*"|'[^']*'/g, ""));
+let listedCmds = null;
+function lev(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length][b.length];
+}
+function fixVerif(task) {
+  const notes = [];
+  task.verif = task.verif.map((v) => v.trim().replace(/^curl -s (?=http)/, "curl -sf ").replace(/^`|`$/g, ""));
+  const CL = cfg.commandList;
+  if (CL) task.verif = task.verif.flatMap((v) => {
+    if (!v.startsWith(CL.prefix)) return [v];
+    const [name, ...rest] = v.slice(CL.prefix.length).split(" ");
+    if (listedCmds === null) listedCmds = sh(CL.list).stdout.split("\n").map((l) => l.trim().split(/\s+/)[0]).filter(Boolean);
+    if (!listedCmds.length || listedCmds.includes(name)) return [v];
+    const norm = (x) => x.replace(/[-:_]/g, "");
+    const near = listedCmds.filter((c) => norm(c) === norm(name) || lev(c, name) <= 2 || (norm(c).length >= 8 && (norm(name).startsWith(norm(c)) || norm(c).startsWith(norm(name)))));
+    if (near.length === 1) { notes.push(`verif corrigée par le pilote : « ${CL.prefix}${name} » n'existe pas -> « ${CL.prefix}${near[0]} »`); return [[`${CL.prefix}${near[0]}`, ...rest].join(" ")]; }
+    notes.push(`verif écartée par le pilote : « ${v} » (commande inexistante)`); return [];
+  });
+  for (const n of notes) { say(`  ${n}`); log({ task: task.id, kind: "verif-fix", note: n }); }
+  return notes;
+}
+
+// ================================================================= porte de qualité
+function compact(text) {
+  const seen = new Map(); const out = [];
+  for (const l of String(text).split("\n")) {
+    if (/^\s*\S*\/(vendor|node_modules|site-packages)\//.test(l)) continue;
+    const key = l.replace(/\d+\)/, "N)").trim();
+    if (/^(Error|Failed asserting|AssertionError|\S+(Exception|Error):)/.test(l.trim())) { const n = (seen.get(key) ?? 0) + 1; seen.set(key, n); if (n > 2) continue; }
+    out.push(l);
+  }
+  const dup = [...seen.values()].reduce((a, n) => a + Math.max(0, n - 2), 0);
+  return out.join("\n") + (dup ? `\n(… ${dup} occurrence(s) supplémentaire(s) d'erreurs identiques masquées)` : "");
+}
+function gate(task) {
+  const parts = []; let ok = true;
+  for (const v of task.verif) {
+    if (unsafeVerif(v)) { parts.push(`$ ${v}\nREFUSÉ par le pilote : vérification hors liste blanche (verifAllow).`); ok = false; continue; }
+    const r = sh(v, { timeout: 15 * 60e3 });
+    parts.push(`$ ${v}\n${head(compact(r.stdout + r.stderr), 50)}`);
+    if (r.status !== 0) ok = false;
+  }
+  const finalCheck = task.verif.some((v) => v.trim() === VERIFY_QUICK) ? VERIFY_QUICK : VERIFY_FULL;
+  const r = sh(finalCheck, { timeout: 15 * 60e3 });
+  parts.push(`$ ${finalCheck}\n${head(compact(r.stdout + r.stderr), 60)}`);
+  if (r.status !== 0) ok = false;
+  // Livrables : présents et modifiés (sinon : faux vert d'un agent qui n'a rien écrit).
+  const pathRe = new RegExp(`^${DROOT.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[\\w\\/.-]+\\.\\w+$`);
+  const declared = task.files.join(",").split(/[,;]|\s+ou\s+|\s+or\s+|\s+/).map((f) => f.trim().replace(/[`()]/g, "")).filter((f) => pathRe.test(f));
+  const canon = (f) => f.toLowerCase().replace(/[_-]/g, "");
+  const allFiles = sh("git ls-files --cached --others --exclude-standard").stdout.split("\n").filter(Boolean);
+  const resolveDecl = (f) => existsSync(join(ROOT, f)) ? f : allFiles.find((x) => canon(x) === canon(f));
+  const changedRaw = sh("git status --porcelain --untracked-files=all").stdout.split("\n").map((l) => l.slice(3).trim());
+  const missing = declared.filter((f) => !resolveDecl(f) && !changedRaw.includes(f));
+  const changed = changedRaw.flatMap((f) => [f, ...declared.filter((d) => canon(d) === canon(f))]);
+  if (missing.length) { ok = false; parts.push(`LIVRABLES MANQUANTS : ${missing.join(", ")} n'existe(nt) pas. Écris-les avec l'outil write.`); }
+  else if (declared.length && !declared.some((f) => changed.includes(f))) { ok = false; parts.push(`AUCUN LIVRABLE MODIFIÉ : aucun des fichiers ${declared.join(", ")} n'a été créé ou modifié par cet essai.`); }
+  return { ok, output: parts.join("\n\n") };
+}
+
+// ================================================================= opencode
+function runAgent(task, attempt, cardText, agent, prompt) {
+  writeFileSync(TASK, cardText);
+  const out = join(RUNS, `${task.id}-essai${attempt}.jsonl`);
+  prompt ??= `Réalise la tâche ${task.id} décrite dans la section « Mission en cours » de tes instructions. Suis la méthode imposée et termine par le rapport en 3 lignes.`;
+  const t0 = Date.now();
+  const r = spawnSync("opencode", ["run", "--standalone", "--agent", agent, "--title", `harness ${task.id} essai ${attempt}`, "--format", "json", prompt],
+    { cwd: ROOT, encoding: "utf8", timeout: TIMEOUT_MIN * 60e3, maxBuffer: 256 << 20, env: { ...process.env, HARNESS_TASK: TASK } });
+  writeFileSync(out, (r.stdout ?? "") + (r.stderr ? `\n#STDERR\n${r.stderr}` : ""));
+  let report = "";
+  for (const l of (r.stdout ?? "").split("\n")) { try { const ev = JSON.parse(l); const t = ev?.text ?? ev?.part?.text; if (typeof t === "string" && t.trim()) report = t; } catch {} }
+  return { secs: Math.round((Date.now() - t0) / 1000), timedOut: r.error?.code === "ETIMEDOUT", report: tail(report, 6) };
+}
+
+// ================================================================= oracle
+const ORACLE_METHOD = `
+Méthode (budget : 12 appels d'outils, verdict écrit AVANT d'atteindre ce budget) :
+- Calcule avec UNE commande : ${cfg.oracle.calcUsage}
+- Lis seulement les lignes utiles (read avec offset/limit).
+- Si tu manques de temps : écris quand même .harness/verdict.md avec ton meilleur jugement.`;
+function oracle(id, mission) {
+  for (let n = 1; n <= 2; n++) {
+    sh(`rm -f ${q(VERDICT)}`);
+    const res = runAgent({ id }, n, mission + ORACLE_METHOD + (n > 1 ? "\n\nATTENTION : ta tentative précédente n'a produit aucun verdict. Écris .harness/verdict.md en priorité." : ""),
+      A.oracle, "Rends ton verdict comme décrit dans la section « Mission en cours » de tes instructions.");
+    const text = existsSync(VERDICT) ? readFileSync(VERDICT, "utf8").trim() : "";
+    const verdict = (text.match(/^VERDICT\s*:\s*(\S+)/m)?.[1] ?? "AUCUN").toUpperCase().replace(/[^A-Z]/g, "");
+    log({ task: id, kind: "oracle", try: n, secs: res.secs, verdict });
+    say(`  oracle ${id} (tentative ${n}) : ${verdict} (${res.secs}s)`);
+    if (verdict !== "AUCUN") return { verdict, text: text.slice(0, 2500) };
+  }
+  return { verdict: "AUCUN", text: "" };
+}
+const testPrefixes = cfg.paths.tests ?? [];
+const isTestTask = (task) => { const fs = task.files.join(",").split(",").map((f) => f.trim()).filter(Boolean);
+  return fs.length > 0 && fs.every((f) => testPrefixes.some((t) => f.startsWith(DROOT + t) || f.startsWith(t)) && rx(cfg.paths.testFile).test(f)); };
+function toRepoPath(p) {
+  for (const [from, to] of cfg.paths.containerRoots ?? []) if (p.startsWith(from)) return to + p.slice(from.length);
+  return p.startsWith(ROOT + "/") ? p.slice(ROOT.length + 1) : p.replace(/^\.\//, "");
+}
+function lockedFailures(output) {
+  // Seuls les blocs d'échec comptent (pas « risky », « warning », « deprecation »).
+  const fails = String(output).replace(/There (?:was|were) \d+ (?:risky|warning|deprecation|notice|skipped|incomplete)[^\n]*:[\s\S]*?(?=There (?:was|were) \d+ |FAILURES!|ERRORS!|OK \(|$)/gi, "");
+  const files = new Set();
+  for (const s of cfg.failureFiles) for (const m of fails.matchAll(new RegExp(s, "g"))) files.add(toRepoPath(m[1]));
+  return [...files].filter((f) => sh(`git cat-file -e HEAD:${q(f)}`).status === 0);
+}
+const unlockedFor = (id) => { try { return JSON.parse(readFileSync(UNLOCKED, "utf8"))[id] ?? []; } catch { return []; } };
+function registerUnlock(id, files) {
+  let reg = {}; try { reg = JSON.parse(readFileSync(UNLOCKED, "utf8")); } catch {}
+  reg[id] = [...new Set([...(reg[id] ?? []), ...files])];
+  writeFileSync(UNLOCKED, JSON.stringify(reg, null, 1));
+}
+
+// ================================================================= carte de tâche
+function card(tasks, task, attempt, feedback, extra = []) {
+  const done = tasks.filter((t) => t.state === "x").map((t) => `- ${t.id} ${t.title}`).join("\n") || "- (aucune)";
+  const tree = sh(`git ls-files --others --cached --exclude-standard ${q(DROOT || ".")} | grep -vE '(^|/)(vendor|node_modules|var|dist|build)/' | head -70`).stdout.trim();
+  task = { ...task, body: task.body.filter((l) => !/déverrouill/i.test(l)) };
+  const unlocked = [...new Set([...extra, ...task.id.split("+").flatMap(unlockedFor)])];
+  const quick = task.verif.some((v) => v.trim() === VERIFY_QUICK);
+  const verif = [...new Set([...task.verif, quick ? VERIFY_QUICK : VERIFY_FULL])].map((v) => `\`${v}\``).join(" puis ");
+  return `## Tâche ${task.id} — ${task.title}  (essai ${attempt}/${ATTEMPTS})
+${task.body.join("\n")}
+${task.files.length || unlocked.length ? `\nFichiers à créer/modifier : ${[...task.files, ...unlocked].join(", ")}` : ""}
+${unlocked.length ? `Tests déverrouillés par l'oracle : ${unlocked.join(", ")}` : ""}
+${task.docs.length ? `Références à lire d'abord : ${task.docs.join(", ")}` : ""}
+Définition de fini : ${verif} sortent en VERT.
+
+## Méthode imposée
+1. Lis UNIQUEMENT les références citées et les fichiers existants que tu dois modifier (read avec offset/limit).
+2. Écris le code : outil write pour un nouveau fichier, edit pour modifier. Code complet, jamais de « TODO » ni de « ... ».
+3. Lance ${verif}. Si rouge : lis la PREMIÈRE erreur, corrige-la, relance. 6 cycles au maximum.
+4. Si tu as résolu une erreur non évidente : oc-memo add lecon "<symptôme> -> <correctif>".
+5. Rapport final en 3 lignes : « FAIT » ou « BLOQUÉ : <raison> », fichiers touchés, résultat de la vérification.
+Reste dans le périmètre de ${task.id}. Si un nom de fichier du plan contredit une convention du framework, suis la convention (un nom équivalent à la casse, _ ou - près est accepté).
+
+## Déjà fait (ne pas refaire)
+${done}
+
+## Fichiers existants
+${tree || "(aucun)"}
+${feedback ? `\n## Essai précédent : ÉCHEC — à corriger en priorité\n${feedback}` : ""}`;
+}
+
+// ================================================================= une tâche
+function runTask(tasks, task) {
+  say(`${task.id} — ${task.title}`);
+  const notes = fixVerif(task);
+  if (notes.length) task.body = [...task.body, ...notes.map((n) => `(${n})`)];
+  let feedback = "", unlocked = [], arbitrated = false;
+  for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
+    if (attempt >= 3 && attempt === ATTEMPTS) {
+      shelve(`${task.id} essai ${attempt - 1} (échec)`);
+      feedback = `Le travail des essais précédents a été annulé (repars de l'état propre). Il échouait ainsi :\n${feedback}\nPrends une approche plus simple et plus directe.`;
+    }
+    const res = runAgent(task, attempt, card(tasks, task, attempt, feedback, unlocked), A.build);
+    const g = gate(task);
+    if (g.ok && isTestTask(task) && !flag("--no-oracle")) {
+      const o = oracle(`${task.id}-oracle${attempt}`, `## Mission : contrôler les valeurs attendues de nouveaux tests (tu ne modifies rien)
+Tests à contrôler : ${task.files.join(", ")}
+Documents de référence : ${docsList()}${cfg.docs.examples ? ` (les exemples de ${cfg.docs.examples} font foi)` : ""}
+1. Lis ces tests. Repère chaque valeur attendue (assertions, jeux de données).
+2. Recalcule chacune à partir des documents de référence.
+3. Écris .harness/verdict.md : première ligne exactement « VERDICT: OK » ou « VERDICT: ERREURS » ;
+   puis une ligne par valeur fausse : « fichier:ligne : attendu X, les documents donnent Y — calcul : ... ».
+N'invente pas d'erreur. Si un fichier à contrôler n'existe pas ou ne contient aucune valeur vérifiable : « VERDICT: ERREURS ».
+« VERDICT: OK » doit être suivi d'au moins une ligne « valeur — calcul exécuté » qui le prouve.`);
+      if (o.verdict === "OK" && !/\d/.test(o.text.split("\n").slice(1).join("\n"))) { o.verdict = "ERREURS"; o.text += "\n(le pilote rejette un OK sans calcul justificatif)"; }
+      if (o.verdict === "ERREURS") { g.ok = false; g.output += `\n\nContrôle d'oracle (recalcul indépendant) : des valeurs attendues sont fausses.\n${o.text}`; }
+    }
+    const locked = g.ok ? [] : lockedFailures(g.output).filter((f) => !task.files.join(",").includes(f));
+    if (!g.ok && locked.length && !arbitrated && !flag("--no-oracle")) {
+      const o = oracle(`${task.id}-arbitrage`, `## Mission : arbitrer un conflit entre un test verrouillé et le code (tu ne modifies rien)
+Tests verrouillés en échec : ${locked.join(", ")}
+Sortie des tests :
+${tail(g.output, 40)}
+Documents de référence : ${docsList()}
+1. Lis les assertions en échec et le code concerné.
+2. Recalcule la valeur juste à partir des documents.
+3. Écris .harness/verdict.md, première ligne exactement « VERDICT: CODE » (le test est conforme, le code doit changer)
+   ou « VERDICT: TEST » (le test contredit les documents). Puis 3 lignes max : valeur juste, calcul, ligne du test.`);
+      if (o.verdict !== "AUCUN") arbitrated = true;
+      if (o.verdict === "TEST") {
+        unlocked = locked; registerUnlock(task.id, locked);
+        g.output += `\n\nARBITRAGE de l'oracle : ${locked.join(", ")} contredit les documents. Déverrouillé pour cette tâche : corrige UNIQUEMENT la valeur attendue erronée :\n${o.text}`;
+        sh(`oc-memo add lecon ${q(`${task.id} : test ${locked[0]} jugé contraire aux documents par l'oracle ; dériver les valeurs attendues des exemples de référence`)} --tache ${task.id}`);
+      } else if (o.verdict === "CODE") g.output += `\n\nARBITRAGE de l'oracle : ${locked.join(", ")} est conforme ; c'est le code qui doit changer :\n${o.text}`;
+    }
+    log({ task: task.id, attempt, secs: res.secs, timedOut: res.timedOut, ok: g.ok });
+    say(`  essai ${attempt} : ${res.secs}s, porte ${g.ok ? "VERTE" : "ROUGE"}${res.timedOut ? " (délai dépassé)" : ""}`);
+    if (g.ok) {
+      mark(task, "x");
+      sh(`oc-memo journal ${q(`fait en ${attempt} essai(s) : ${task.title}`)} --tache ${task.id}`);
+      if (attempt > 1) {
+        const first = feedback.split("\n").find((l) => /FAIL|Error|Erreur|Exception|VERDICT/i.test(l)) ?? "";
+        if (first) sh(`oc-memo add lecon ${q(`${task.id} : piège « ${first.trim().slice(0, 150)} » (résolu à l'essai ${attempt})`)} --tache ${task.id}`);
+      }
+      commit(`${task.id}: ${task.title} (essai ${attempt})`);
+      return true;
+    }
+    feedback = `Rapport de l'agent : ${res.report || "(aucun)"}\nSortie de la porte de qualité :\n${g.output}\nFichiers modifiés :\n${git("diff --stat HEAD").stdout.trim() || "(aucun)"}${dirty() ? "\n" + git("status --porcelain").stdout.trim().split("\n").filter((l) => l.startsWith("??")).slice(0, 10).join("\n") : ""}`;
+  }
+  shelve(`${task.id} essai ${ATTEMPTS} (échec final)`);
+  mark(task, "!");
+  const first = feedback.split("\n").find((l) => /FAIL|Error|Erreur|Exception/i.test(l)) ?? "échec de la porte";
+  sh(`oc-memo journal ${q(`BLOQUÉE après ${ATTEMPTS} essais : ${first.trim().slice(0, 150)}`)} --tache ${task.id}`);
+  commit(`${task.id}: bloquée (escalade humaine)`);
+  say(`  ${task.id} bloquée : travail mis de côté (git stash list).`);
+  return false;
+}
+
+// ================================================================= planification
+function validatePlan(file, start = 1, min = cfg.plan.minTasks) {
+  const errs = [];
+  if (!existsSync(file)) return [`${file.split("/").pop()} n'existe pas : écris-le avec l'outil write.`];
+  const ts = parsePlan(file);
+  if (ts.length < min) errs.push(`seulement ${ts.length} tâche(s) au format « - [ ] T${String(start).padStart(2, "0")} Titre » ; il en faut au moins ${min}.`);
+  ts.forEach((t, i) => {
+    const want = `T${String(i + start).padStart(2, "0")}`;
+    if (t.id !== want) errs.push(`${t.id} : numérotation attendue ${want} (sans trou).`);
+    if (t.state !== " ") errs.push(`${t.id} : la case doit être vide « - [ ] ».`);
+    if (!t.verif.length) errs.push(`${t.id} : ligne indentée « verif: <commande> » manquante.`);
+    for (const v of t.verif) if (unsafeVerif(v)) errs.push(`${t.id} : verif « ${v} » hors liste blanche (voir .harness/planner-format.md).`);
+    if (!t.files.length) errs.push(`${t.id} : ligne indentée « fichiers: » manquante.`);
+    const n = t.files.join(",").split(",").filter((f) => f.trim()).length;
+    if (n > cfg.plan.maxFiles) errs.push(`${t.id} : ${n} fichiers, ${cfg.plan.maxFiles} au maximum : découpe la tâche.`);
+  });
+  if (start === 1 && cfg.plan.firstTask && ts[0] && !rx(cfg.plan.firstTask, "i").test(ts[0].title + ts[0].body.join(" "))) errs.push(`T01 doit correspondre à : ${cfg.plan.firstTask} (installation du projet).`);
+  return errs;
+}
+function plan() {
+  if (existsSync(PLAN) && !flag("--force")) { say("PLAN.md existe déjà (--force pour replanifier)."); return true; }
+  let feedback = "", critiqued = false;
+  for (let attempt = 1; attempt <= ATTEMPTS + 1; attempt++) {
+    const c = `## Mission : rédiger le plan de construction (essai ${attempt})
+1. Lis AGENTS.md, ${cfg.docs.spec}, puis .harness/planner-format.md (format OBLIGATOIRE).
+2. Parcours ${(cfg.docs.knowledge ?? []).join(", ") || "les autres documents de docs/"} (titres de sections : grep "^## ").
+3. Écris PLAN.proposition.md avec l'outil write (réécris-le en entier s'il existe). Rien d'autre.
+4. Réponds en 2 lignes : nombre de tâches, première et dernière tâche.${feedback ? `\n\n## Essai précédent refusé — corrige ces points\n${feedback}` : ""}`;
+    const res = runAgent({ id: "PLAN" }, attempt, c, A.planner, "Rédige PLAN.proposition.md comme décrit dans la section « Mission en cours » de tes instructions.");
+    const errs = validatePlan(PROPOSAL);
+    log({ task: "PLAN", attempt, secs: res.secs, ok: !errs.length, errs: errs.length });
+    say(`  planification essai ${attempt} : ${res.secs}s, ${errs.length ? errs.length + " erreur(s) de format" : "format valide"}`);
+    if (!errs.length && !critiqued && !flag("--no-critique")) {
+      critiqued = true; sh(`rm -f ${q(CRIT)}`);
+      const rc = runAgent({ id: "PLAN-critique" }, 1, `## Mission : relire le plan PLAN.proposition.md (tu ne le modifies pas)
+1. Lis ${cfg.docs.spec}, .harness/planner-format.md, puis PLAN.proposition.md.
+2. Cherche UNIQUEMENT des manques concrets : exigence couverte par aucune tâche ; dépendance installée trop tard ;
+   fichier nécessaire absent des lignes « fichiers: » ; tâche trop grosse ; vérification qui ne prouve pas la tâche.
+3. Écris PLAN.critique.md : une ligne « - Txx : problème -> correction » par manque (10 au plus). Aucun manque : « - RAS ».`,
+        A.critic, "Relis le plan comme décrit dans la section « Mission en cours » de tes instructions.");
+      const crit = existsSync(CRIT) ? readFileSync(CRIT, "utf8").trim() : "";
+      sh(`rm -f ${q(CRIT)}`);
+      say(`  critique du plan : ${rc.secs}s, ${crit.split("\n").filter((l) => l.startsWith("-")).length} remarque(s)`);
+      if (crit && !/^-\s*RAS/m.test(crit)) { feedback = `Un relecteur a trouvé ces manques. Réécris PLAN.proposition.md en les corrigeant (même format) :\n${crit.slice(0, 3000)}`; continue; }
+    }
+    if (!errs.length) {
+      writeFileSync(PLAN, readFileSync(PROPOSAL, "utf8")); sh(`rm -f ${q(PROPOSAL)}`);
+      sh(`oc-memo journal ${q(`plan rédigé (${parsePlan().length} tâches) en ${attempt} essai(s)`)} --tache PLAN`);
+      commit("plan: PLAN.md rédigé par l'agent planificateur");
+      return true;
+    }
+    feedback = errs.slice(0, 15).map((e) => `- ${e}`).join("\n");
+  }
+  say("planification en échec : intervention humaine requise (voir PLAN.proposition.md).");
+  return false;
+}
+
+// ================================================================= recette
+function recette(round) {
+  const start = parsePlan().length + 1;
+  const sid = `T${String(start).padStart(2, "0")}`;
+  sh(`rm -f ${q(RECETTE)}`);
+  let feedback = "";
+  const probe = cfg.probe ? `la sonde : ${cfg.probe.usage}` : "les commandes de vérification du projet";
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const c = `## Mission : recette du logiciel (tour ${round}) — tu ne modifies pas le code
+1. Lis ${cfg.docs.spec} (exigences), ${(cfg.docs.knowledge ?? []).join(", ") || "la documentation utile"} (une fois chacun), et les tâches faites (grep "^- \\[" PLAN.md).
+2. TESTE LE COMPORTEMENT du logiciel EN MARCHE avec ${probe}.
+   Scénarios obligatoires, chacun en une commande :
+${cfg.recette.scenarios.map((s, i) => `   ${String.fromCharCode(97 + i)}. ${s}`).join("\n")}
+   Une valeur hors de toute vraisemblance (ex. un pourcentage de 701 %) est un écart.
+3. Vérifie chaque autre exigence du besoin (présente et correcte).
+Budget : lis chaque document UNE fois, lance les scénarios, puis écris tout de suite.
+4. Écris .harness/recette.md avec l'outil write :
+   - aucun écart : une ligne « - RAS » PUIS chaque commande de sonde lancée et la sortie obtenue (au moins 3 : un RAS sans preuve est refusé) ;
+   - sinon : 1 à 5 tâches correctives au format de .harness/planner-format.md, numérotées à partir de ${sid}.
+     Chaque tâche cite la commande qui montre l'écart ; sa ligne verif: est cette commande avec l'assertion qui doit devenir vraie.
+   - si un test verrouillé impose un comportement contraire au besoin : une ligne commençant par « BLOQUÉ : <fichier de test> — <raison> ».
+   Le pilote lit ces marqueurs en début de ligne (« - RAS », « - [ ] Txx », « BLOQUÉ : »), pas le reste du texte.${feedback ? `\n\n## Ton essai précédent a été refusé par le pilote\n${feedback}` : ""}`;
+    const res = runAgent({ id: `RECETTE${round}` }, attempt, c, A.recette, "Fais la recette décrite dans la section « Mission en cours » de tes instructions.");
+    let text = existsSync(RECETTE) ? readFileSync(RECETTE, "utf8") : "";
+    text = text.split("\n").map((l) => {
+      const m = l.match(/^\s+(?:[-*]\s+)?(fichiers|files|docs|verif)\s*:\s*(.*)$/);
+      if (!m) return /^\s+[-*]\s+/.test(l) && !/^- \[/.test(l) ? "  " + l.replace(/^\s+[-*]\s+/, "") : l;
+      const v = m[2].replace(/^`|`$/g, "").replace(/[`;.]+\s*$/, "");
+      if (m[1] === "verif" && unsafeVerif(v)) return `  (vérification proposée, non exécutable telle quelle : ${m[2].slice(0, 300)})\n  verif: ${VERIFY_FULL}`;
+      return `  ${m[1] === "files" ? "fichiers" : m[1]}: ${m[1] === "verif" ? v : m[2]}`;
+    }).join("\n");
+    writeFileSync(RECETTE, text);
+    let hasTasks = /^- \[ \] T\d+/m.test(text);
+    // Conflit test verrouillé / besoin : arbitrage par l'oracle.
+    const testRe = new RegExp(`(?:${DROOT})?(?:${testPrefixes.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})[\\w\\/.-]+`, "g");
+    const lockedCited = [...new Set([...text.matchAll(testRe)].map((m) => m[0]))].filter((f) => rx(cfg.paths.testFile).test(f) && sh(`git cat-file -e HEAD:${q(f)}`).status === 0);
+    // Protocole explicite (pas de mots-clés dans le texte libre : « aucun écart », « aucun test verrouillé »
+    // sont des négations) : seule une ligne « BLOQUÉ : <test> » déclenche l'arbitrage.
+    const blockedLine = text.split("\n").find((l) => /^\s*[-*]?\s*BLOQU[ÉE]\s*:/i.test(l));
+    if (!hasTasks && blockedLine && lockedCited.length) {
+      const o = oracle(`RECETTE${round}-arbitrage`, `## Mission : arbitrer un conflit entre un test verrouillé et le besoin (tu ne modifies rien)
+Tests cités : ${lockedCited.join(", ")}
+Extrait du rapport de recette :
+${text.slice(0, 2500)}
+1. Lis le passage concerné de ${cfg.docs.spec} et les tests cités.
+2. Écris .harness/verdict.md, première ligne exactement « VERDICT: TEST » si le test contredit le besoin, sinon « VERDICT: CODE ».`);
+      if (o.verdict === "TEST") {
+        const cls = lockedCited[0].split("/").pop().replace(/\.\w+$/, "");
+        writeFileSync(PLAN, readFileSync(PLAN, "utf8").replace(/\s*$/, "\n") + `\n## Recette ${round} (conflit test/besoin arbitré par l'oracle)\n\n- [ ] ${sid} Aligner ${cls} et le code sur le besoin\n  Le test verrouillé contredit ${cfg.docs.spec} (verdict de l'oracle). Corrige l'assertion fautive, puis le code.\n  fichiers: ${lockedCited.slice(0, 2).join(", ")}\n  verif: ${VERIFY_FULL}\n`);
+        registerUnlock(sid, lockedCited.slice(0, 2));
+        commit(`recette ${round}: conflit test/besoin arbitré par l'oracle, tâche ${sid} ajoutée`);
+        say(`  recette tour ${round} : conflit test/besoin -> oracle TEST -> tâche ${sid}`);
+        return 1;
+      }
+    }
+    if (!hasTasks && !blockedLine && /^\s*[-*]?\s*RAS\b/m.test(text)) {
+      const proofs = cfg.probe ? (text.match(new RegExp(`\\b${cfg.probe.cmd}\\b`, "g")) ?? []).length : 99;
+      if (proofs >= 3) { say(`  recette tour ${round} : RAS prouvé (${proofs === 99 ? "sans sonde configurée" : proofs + " sondes"}, ${res.secs}s)`); log({ task: `RECETTE${round}`, ok: true, gaps: 0, proofs }); return 0; }
+      feedback = `Ton « RAS » ne cite que ${proofs} commande(s) de sonde. Lance chaque scénario et recopie chaque commande avec sa sortie.`;
+      say(`  recette tour ${round} : RAS sans preuve refusé`); continue;
+    }
+    // Preuve d'écart : une tâche dont la sonde passe déjà (ou cite des propriétés inexistantes) est écartée.
+    if (hasTasks) {
+      const ts = parsePlan(RECETTE), kept = [];
+      for (const t of ts) {
+        const probes = t.verif.filter((v) => cfg.probe && v.trim().startsWith(cfg.probe.cmd + " ") && !unsafeVerif(v));
+        const invalid = probes.some((v) => /n'est pas une propriété|inconnu/.test(sh(v, { timeout: 120e3 }).stdout));
+        if (invalid) { say(`  recette : ${t.id} écartée (sonde invalide)`); log({ task: t.id, kind: "recette-sonde-invalide" }); continue; }
+        if (probes.length && probes.every((v) => sh(v, { timeout: 120e3 }).status === 0)) { say(`  recette : ${t.id} écartée (faux positif : sa vérification passe déjà)`); log({ task: t.id, kind: "recette-faux-positif" }); continue; }
+        kept.push(t);
+      }
+      if (!kept.length) { say(`  recette tour ${round} : seuls des faux positifs, RAS`); return 0; }
+      if (kept.length !== ts.length) {
+        text = kept.map((t, i) => [`- [ ] T${String(start + i).padStart(2, "0")} ${t.title}`, ...t.body.map((b) => `  ${b}`), `  fichiers: ${t.files.join(", ")}`, ...t.docs.map((d) => `  docs: ${d}`), ...t.verif.map((v) => `  verif: ${v}`)].join("\n")).join("\n");
+        writeFileSync(RECETTE, text);
+      }
+    }
+    const errs = validatePlan(RECETTE, start, 1);
+    if (!errs.length) {
+      const n = parsePlan(RECETTE).length;
+      writeFileSync(PLAN, readFileSync(PLAN, "utf8").replace(/\s*$/, "\n") + `\n## Recette ${round} (écarts constatés par l'agent recette)\n\n` + text.split("\n").filter((l) => /^- \[ \] T\d+|^\s{2,}\S/.test(l)).join("\n") + "\n");
+      sh(`oc-memo journal ${q(`recette ${round} : ${n} écart(s) transformé(s) en tâches`)} --tache RECETTE`);
+      commit(`recette ${round}: ${n} tâche(s) corrective(s) ajoutée(s) par l'agent recette`);
+      say(`  recette tour ${round} : ${n} écart(s) -> tâches ${sid}… (${res.secs}s)`);
+      return n;
+    }
+    feedback = errs.slice(0, 10).map((e) => `- ${e}`).join("\n");
+  }
+  say(`  recette tour ${round} : sortie inexploitable.`);
+  return 0;
+}
+
+// ================================================================= boucle
+// URL du serveur du modèle par défaut d'opencode : fournisseur du « model » de la config résolue, baseURL + /models.
+function detectModelUrl() {
+  try {
+    const docs = JSON.parse(sh("opencode debug config", { timeout: 30e3 }).stdout);
+    let model, providers = {};
+    for (const d of [].concat(docs)) {
+      const i = d.info ?? d;
+      if (i.model) model = i.model;
+      Object.assign(providers, i.provider ?? {}, i.providers ?? {});
+    }
+    const id = typeof model === "string" ? model.split("/")[0] : model?.providerID;
+    const p = providers[id];
+    const base = p?.settings?.baseURL ?? p?.options?.baseURL;
+    return base ? base.replace(/\/+$/, "") + "/models" : null;
+  } catch { return null; }
+}
+function preflight() {
+  for (const c of cfg.setup ?? []) sh(c, { timeout: 10 * 60e3 });
+  const modelUrl = process.env.HARNESS_MODEL_URL ?? cfg.modelUrl ?? detectModelUrl();
+  if (modelUrl) {
+    const code = sh(`curl -s -m 10 -o /dev/null -w '%{http_code}' ${q(modelUrl)}`).stdout.trim();
+    if (!code || code === "000") { say(`pré-vol : serveur du modèle injoignable (${modelUrl}). Arrêt.`); process.exit(4); }
+  } else say("pré-vol : URL du serveur du modèle inconnue, contrôle sauté (règle modelUrl dans .harness/harness.json).");
+  for (const t of ["opencode", "git", "node", "oc-memo"]) if (sh(`command -v ${t}`).status !== 0) { say(`pré-vol : ${t} introuvable (PATH). Arrêt.`); process.exit(4); }
+  for (const p of cfg.preflight ?? []) if (sh(p.cmd, { timeout: 120e3 }).status !== 0) { say(`pré-vol : ${p.name} en échec — ${p.why ?? p.cmd}. Arrêt.`); process.exit(4); }
+}
+function runPlan() {
+  if (dirty()) { say("arbre git non propre : committe ou mets de côté tes changements avant de lancer le pilote."); process.exit(2); }
+  preflight();
+  // Auto-réparation : porte rouge avant toute tâche -> le modèle la répare d'abord.
+  if (!flag("--no-repair") && parsePlan().some((t) => t.state === "x")) {
+    const g0 = sh(VERIFY_FULL, { timeout: 15 * 60e3 });
+    if (g0.status !== 0) {
+      const outp = compact(g0.stdout + g0.stderr);
+      const id = `T${String(parsePlan().length + 1).padStart(2, "0")}`;
+      const files = [...new Set([...outp.matchAll(/\b([\w.-]+(?:\/[\w.-]+)+\.\w+)\b/g)].map((m) => toRepoPath(m[1])).filter((f) => existsSync(join(ROOT, f))))].slice(0, 4);
+      const body = outp.split("\n").filter((l) => /FAIL|^\s{5}/.test(l)).slice(0, 12).map((l) => `  ${l.trim()}`).join("\n");
+      writeFileSync(PLAN, readFileSync(PLAN, "utf8").replace(/\s*$/, "\n") + `\n## Réparation (porte rouge au démarrage du pilote)\n\n- [ ] ${id} Rétablir la porte de qualité (${VERIFY_FULL} au vert)\n  Corrige uniquement ce que signale la vérification ci-dessous (fichier parasite : rm <fichier> ; code mort qui double un existant : supprime-le).\n${body}\n${files.length ? `  fichiers: ${files.join(", ")}\n` : ""}  verif: ${VERIFY_FULL}\n`);
+      commit(`${id}: tâche de réparation ajoutée (porte rouge au démarrage)`);
+      say(`porte rouge au démarrage : tâche de réparation ${id} ajoutée.`);
+      if (!runTask(parsePlan(), parsePlan().find((x) => x.id === id))) { say("réparation impossible : intervention humaine requise."); process.exit(1); }
+    }
+  }
+  const only = opt("--only"), from = opt("--from");
+  let started = !from;
+  for (const t of parsePlan()) {
+    if (from && t.id === from) started = true;
+    const cur = parsePlan().find((x) => x.id === t.id);
+    if (!started || cur.state === "x" || (only && t.id !== only)) continue;
+    if (cur.state === "!" && !only && !flag("--retry-blocked")) { say(`${t.id} bloquée : arrêt (--only ${t.id} ou --retry-blocked).`); process.exit(3); }
+    let ok = cur.state !== "!" || only ? runTask(parsePlan(), cur) : false;
+    if (!ok && !flag("--no-merge")) {
+      const fresh = parsePlan(); const i = fresh.findIndex((x) => x.id === t.id);
+      if (fresh[i + 1]?.state === " ") {
+        say(`  fusion : ${t.id} échoue seule, essai fusionné avec ${fresh[i + 1].id} (dépendance probable mal ordonnée)`);
+        mark(fresh[i], " "); commit(`${t.id}: fusion avec ${fresh[i + 1].id}`);
+        ok = runTask(parsePlan(), merge(parsePlan()[i], parsePlan()[i + 1]));
+        log({ task: `${t.id}+${fresh[i + 1].id}`, kind: "fusion", ok });
+      }
+    }
+    if (!ok && !flag("--keep-going")) process.exit(1);
+  }
+}
+
+if (cmd === "plan") { if (dirty()) { say("arbre git non propre : committe d'abord."); process.exit(2); } preflight(); process.exit(plan() ? 0 : 1); }
+else if (cmd === "status") {
+  const ts = parsePlan();
+  for (const t of ts) console.log(`${{ " ": "·", x: "✔", "!": "✘" }[t.state]} ${t.id} ${t.title}`);
+  console.log(`${ts.filter((t) => t.state === "x").length}/${ts.length} faites`);
+} else if (cmd === "card") {
+  const t = parsePlan().find((x) => x.id === argv[1]);
+  if (!t) { console.error("tâche inconnue"); process.exit(2); }
+  console.log(card(parsePlan(), t, 1, ""));
+} else if (cmd === "run" || cmd === "recette") {
+  runPlan();
+  if (cmd === "recette") for (let r = 1; r <= +opt("--rounds", 2); r++) { if (!recette(r)) break; runPlan(); }
+  say("plan terminé.");
+} else {
+  console.log("usage : oc-harness init [--preset P] | plan [--force] | run [options] | recette [--rounds N] | status | card Txx | config");
+}

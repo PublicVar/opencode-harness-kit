@@ -1,0 +1,14 @@
+{
+  "_doc": "Python : compileall, ruff et mypy s'ils sont installés, pytest.",
+  "checks": [
+    { "name": "syntaxe Python", "cmd": "python3 -m compileall -q src tests 2>&1 | grep -v '^Listing' || true", "okIfEmpty": true, "quick": true },
+    { "name": "ruff", "cmd": "if command -v ruff >/dev/null; then ruff check .; fi", "quick": true },
+    { "name": "mypy", "cmd": "if command -v mypy >/dev/null && [ -f mypy.ini -o -f pyproject.toml ]; then mypy src; fi" },
+    { "name": "pytest", "cmd": "python3 -m pytest -q --no-header -p no:cacheprovider", "if": "tests" }
+  ],
+  "hygiene": { "scanDirs": ["src", "tests"], "deadCode": { "sourceDirs": ["src"], "refDirs": ["src", "tests"], "languages": ["py"] } },
+  "paths": { "tests": ["tests/"] },
+  "verifAllow": [ "^(python3? -m )?pytest( [\\w.\\/:=-]+)*$", "^python3? -m (pytest|unittest)( [\\w.\\/:=-]+)*$" ],
+  "probe": { "cmd": "oc-probe", "usage": "oc-probe http://localhost:PORT/chemin --grep \"doit apparaître\" --absent \"ne doit pas apparaître\"" },
+  "opencode": { "allowShell": ["python3 -m pytest*", "pytest*", "python3 -m compileall*", "ruff *", "mypy *", "pip install -r requirements*", "pip install -e *", "oc-probe *"] }
+}

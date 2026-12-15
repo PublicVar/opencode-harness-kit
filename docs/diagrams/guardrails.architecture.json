@@ -1,0 +1,225 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Garde-fous : le trajet d'un appel d'outil",
+    "quality_profile": "showcase",
+    "output": "docs/diagrams/guardrails.html",
+    "viewBox": [
+      1180,
+      520
+    ]
+  },
+  "components": [
+    {
+      "id": "agent",
+      "type": "backend",
+      "label": "Agent (modèle)",
+      "sublabel": "demande une action",
+      "pos": [
+        40,
+        220
+      ],
+      "size": [
+        140,
+        64
+      ]
+    },
+    {
+      "id": "perms",
+      "type": "security",
+      "label": "1. Permissions",
+      "sublabel": "liste blanche",
+      "pos": [
+        240,
+        220
+      ],
+      "size": [
+        140,
+        64
+      ],
+      "tag": "ask = refus en auto"
+    },
+    {
+      "id": "guard",
+      "type": "security",
+      "label": "2. harness-guard",
+      "sublabel": "politique codée",
+      "pos": [
+        440,
+        220
+      ],
+      "size": [
+        140,
+        64
+      ],
+      "tag": "segments, chemins"
+    },
+    {
+      "id": "shell",
+      "type": "security",
+      "label": "3. Shell assaini",
+      "sublabel": "env sans jetons",
+      "pos": [
+        640,
+        220
+      ],
+      "size": [
+        140,
+        64
+      ],
+      "tag": "non interactif"
+    },
+    {
+      "id": "exec",
+      "type": "backend",
+      "label": "Exécution",
+      "sublabel": "dans le projet",
+      "pos": [
+        840,
+        220
+      ],
+      "size": [
+        140,
+        64
+      ]
+    },
+    {
+      "id": "after",
+      "type": "security",
+      "label": "4. Sortie filtrée",
+      "sublabel": "secrets caviardés",
+      "pos": [
+        1020,
+        220
+      ],
+      "size": [
+        130,
+        64
+      ],
+      "tag": "retour au modèle"
+    },
+    {
+      "id": "audit",
+      "type": "database",
+      "label": "audit.jsonl",
+      "sublabel": "chaque décision",
+      "pos": [
+        440,
+        390
+      ],
+      "size": [
+        140,
+        60
+      ]
+    },
+    {
+      "id": "driver",
+      "type": "backend",
+      "label": "5. Pilote",
+      "sublabel": "verif filtrées, git stash",
+      "pos": [
+        840,
+        390
+      ],
+      "size": [
+        140,
+        60
+      ],
+      "tag": "hors opencode"
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "security-group",
+      "label": "opencode + plugins harness-kit",
+      "wraps": [
+        "perms",
+        "guard",
+        "shell",
+        "after"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "c_call",
+      "from": "agent",
+      "to": "perms",
+      "label": "appel",
+      "variant": "emphasis"
+    },
+    {
+      "id": "c_allowed",
+      "from": "perms",
+      "to": "guard"
+    },
+    {
+      "id": "c_safe",
+      "from": "guard",
+      "to": "shell",
+      "label": "conforme",
+      "variant": "emphasis"
+    },
+    {
+      "id": "c_run",
+      "from": "shell",
+      "to": "exec"
+    },
+    {
+      "id": "c_out",
+      "from": "exec",
+      "to": "after",
+      "label": "sortie"
+    },
+    {
+      "id": "c_deny",
+      "from": "guard",
+      "to": "agent",
+      "label": "refus motivé",
+      "variant": "security",
+      "fromSide": "top",
+      "toSide": "top"
+    },
+    {
+      "id": "c_audit",
+      "from": "guard",
+      "to": "audit",
+      "label": "journal",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "labelDy": 48
+    },
+    {
+      "id": "c_gate",
+      "from": "driver",
+      "to": "exec",
+      "label": "porte",
+      "variant": "dashed",
+      "fromSide": "top",
+      "toSide": "bottom"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "harness-guard refuse",
+      "items": [
+        "sudo, rm -r, disque, git destructif, sous-shells",
+        "Réseau hors localhost, exfiltration, secrets",
+        "Plan de contrôle, test verrouillé, paquet hors liste",
+        "Boucles (3 appels identiques), paralysie"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Pourquoi du code",
+      "items": [
+        "Un refus revient au modèle avec sa raison",
+        "Le modèle ne peut pas négocier une règle codée",
+        "38 tests déterministes, 0 dépendance au modèle"
+      ]
+    }
+  ]
+}

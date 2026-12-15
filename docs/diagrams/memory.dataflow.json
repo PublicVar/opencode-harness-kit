@@ -1,0 +1,188 @@
+{
+  "schema_version": 1,
+  "diagram_type": "dataflow",
+  "meta": {
+    "title": "Mémoire du harness : écriture validée, sélection ciblée",
+    "quality_profile": "showcase",
+    "output": "docs/diagrams/memory.html",
+    "viewBox": [
+      1080,
+      640
+    ]
+  },
+  "stages": [
+    {
+      "label": "Sources"
+    },
+    {
+      "label": "Écriture validée"
+    },
+    {
+      "label": "Stockage texte"
+    },
+    {
+      "label": "Sélection"
+    },
+    {
+      "label": "Contexte du modèle"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "agent",
+      "type": "backend",
+      "label": "Agent de la tâche",
+      "sublabel": "après un échec résolu",
+      "stage": 0,
+      "row": 0,
+      "tag": "invité par le plugin"
+    },
+    {
+      "id": "driver",
+      "type": "backend",
+      "label": "Pilote oc-harness",
+      "sublabel": "journal, verdicts",
+      "stage": 0,
+      "row": 2,
+      "tag": "automatique"
+    },
+    {
+      "id": "write",
+      "type": "security",
+      "label": "oc-memo add",
+      "sublabel": "seule voie d'écriture",
+      "stage": 1,
+      "row": 1,
+      "tag": "validation"
+    },
+    {
+      "id": "projet",
+      "type": "database",
+      "label": "Mémoire projet",
+      "sublabel": "faits, leçons, journal",
+      "stage": 2,
+      "row": 0,
+      "tag": ".harness/memory"
+    },
+    {
+      "id": "machine",
+      "type": "database",
+      "label": "Mémoire machine",
+      "sublabel": "leçons tous projets",
+      "stage": 2,
+      "row": 2,
+      "tag": "--global"
+    },
+    {
+      "id": "card",
+      "type": "frontend",
+      "label": "Carte de tâche",
+      "sublabel": "texte de la mission",
+      "stage": 3,
+      "row": 3,
+      "tag": "requête"
+    },
+    {
+      "id": "inject",
+      "type": "backend",
+      "label": "oc-memo inject",
+      "sublabel": "classement",
+      "stage": 3,
+      "row": 2,
+      "tag": "pertinence"
+    },
+    {
+      "id": "prompt",
+      "type": "frontend",
+      "label": "Prompt système",
+      "sublabel": "bloc épinglé",
+      "stage": 4,
+      "row": 2,
+      "tag": "≤ 4 000 car."
+    }
+  ],
+  "flows": [
+    {
+      "from": "agent",
+      "to": "write",
+      "label": "leçon",
+      "variant": "emphasis"
+    },
+    {
+      "from": "driver",
+      "to": "write",
+      "label": "journal",
+      "variant": "default"
+    },
+    {
+      "from": "write",
+      "to": "projet",
+      "label": "par défaut",
+      "variant": "emphasis"
+    },
+    {
+      "from": "write",
+      "to": "machine",
+      "label": "--global",
+      "variant": "dashed"
+    },
+    {
+      "from": "projet",
+      "to": "inject",
+      "label": "faits, leçons",
+      "variant": "emphasis"
+    },
+    {
+      "from": "machine",
+      "to": "inject",
+      "label": "3 leçons",
+      "variant": "default",
+      "route": "straight",
+      "labelDy": 28
+    },
+    {
+      "from": "card",
+      "to": "inject",
+      "label": "mots-clés",
+      "variant": "emphasis",
+      "fromSide": "top",
+      "toSide": "bottom",
+      "route": "straight"
+    },
+    {
+      "from": "inject",
+      "to": "prompt",
+      "label": "bloc figé",
+      "variant": "emphasis",
+      "route": "straight"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Écriture (oc-memo add)",
+      "items": [
+        "Une ligne de 300 caractères max, aucun secret",
+        "Jaccard ≥ 0,6 : l'entrée existante est renforcée",
+        "Écriture directe dans .harness/memory refusée"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Sélection (oc-memo inject)",
+      "items": [
+        "score = mots communs + 0,2 × usages − 0,01 × jours",
+        "25 faits, 6 leçons, 5 lignes de journal, 3 leçons machine",
+        "Sans mot commun avec la carte : non injectée"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "À la demande (oc-memo search)",
+      "items": [
+        "L'agent cherche avant d'attaquer un problème connu",
+        "5 meilleures entrées ; chaque lecture compte un usage"
+      ]
+    }
+  ]
+}

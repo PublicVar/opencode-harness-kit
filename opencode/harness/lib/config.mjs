@@ -1,0 +1,113 @@
+// harness-kit — chargement de la configuration, partagé par les plugins (Bun) et les outils (Node).
+//
+// Ordre de fusion (le dernier gagne) :
+//   1. DEFAULTS ci-dessous (sûrs pour n'importe quel projet)
+//   2. preset nommé par le projet (~/.config/opencode/harness/presets/<preset>.json)
+//   3. ~/.config/opencode/harness/config.json (préférences de la machine)
+//   4. <projet>/.harness/harness.json (le projet)
+// Les tableaux sont concaténés (on ajoute des règles, on n'efface pas la base) sauf mention « replace ».
+
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { execFileSync } from "node:child_process";
+
+export const KIT_HOME = process.env.HARNESS_KIT_HOME ?? join(homedir(), ".config", "opencode", "harness");
+
+export const DEFAULTS = {
+  preset: "generic",
+  // Porte de qualité : commandes du projet. oc-verify lit « checks » s'il n'y a pas de commande dédiée.
+  verify: { full: "oc-verify", quick: "oc-verify quick" },
+  checks: [],
+  hygiene: {
+    enabled: true,
+    roots: ["."],                       // dossiers dont la racine ne doit contenir que des fichiers attendus
+    rootAllow: ["^\\.", "^(README|LICENSE|CHANGELOG|AGENTS|CLAUDE)(\\..*)?$", "^PLAN\\.md$", "\\.(json|lock|ya?ml|toml|md|txt|cfg|ini|xml|dist|neon)$", "^(Makefile|Dockerfile|compose\\.ya?ml)$"],
+    scanDirs: ["src", "lib", "app", "tests", "test"],
+    scratch: "(^|[\\/_.-])(tmp|debug|scratch|brouillon)([\\/_.-]|$)",
+    deadCode: { sourceDirs: ["src", "lib"], refDirs: ["src", "lib", "app", "tests", "test", "templates", "config"], languages: ["php", "py", "ts", "js"] },
+  },
+  paths: {
+    deliverableRoot: "",                // préfixe des chemins de livrables (ex. « app/ »)
+    tests: ["tests/", "test/", "spec/"], // préfixes des fichiers de tests (verrou anti-triche, tâches « tests d'abord »)
+    testFile: "([Tt]est\\.php|_test\\.py|test_\\w+\\.py|\\.(test|spec)\\.[cm]?[jt]sx?)$",
+    containerRoots: [],                 // ex. [["/app/", "app/"]] : chemins vus dans le conteneur -> chemins du dépôt
+  },
+  // Lignes de sortie de tests qui désignent un fichier de test en échec (capture du chemin, groupe 1).
+  failureFiles: [
+    "(\\S+Test\\.php):\\d+",
+    "(\\S*test_\\w+\\.py)::",
+    "(\\S+_test\\.py)::",
+    "(\\S+\\.(?:test|spec)\\.[cm]?[jt]sx?)",
+  ],
+  // Vérifications acceptées dans les lignes « verif: » du plan (exécutées par le pilote hors d'opencode).
+  verifAllow: [
+    "^oc-verify( quick)?$",
+    "^oc-probe https?:\\/\\/(localhost|127\\.0\\.0\\.1)(:\\d+)?[\\w\\/?=&.%-]*( --(grep|absent|status) \"[^\"]*\")*$",
+  ],
+  commandList: null,                    // { prefix: "bin/console ", list: "bin/console list --raw" } : corrige les commandes inexistantes
+  protect: [],                          // [{ path: "regex", why: "…" }] en plus des protections de base
+  secretRead: [],
+  shellDeny: [],                        // [{ re: "regex", why: "…" }] en plus de la base
+  packages: {},                         // { composer: ["^symfony/"], npm: ["^@types/"], pip: ["^pytest$"] } : vide = pas de liste blanche
+  network: { allowHosts: ["localhost", "127.0.0.1"] },
+  preflight: [],                        // [{ name, cmd, why }] : doivent réussir avant toute tâche
+  setup: [],                            // commandes lancées avant un run (ex. docker compose up -d)
+  modelUrl: null,                       // null : déduit du fournisseur du modèle par défaut d'opencode (baseURL + /models)
+  appUrl: "http://127.0.0.1:8000",       // application en marche, pour oc-live (surcharge : HARNESS_APP_URL)
+  docs: { spec: "docs/SPEC.md", knowledge: [], examples: null },
+  oracle: { calc: "oc-calc", calcUsage: "oc-calc 'a = 0.11 * (29579 - 11600); a * 2'" },
+  probe: null,                          // { cmd: "oc-probe", usage: "…" } : sonde boîte noire pour la recette
+  recette: {
+    scenarios: [
+      "le cas d'usage minimal : une seule entrée renseignée, le reste vide : un résultat, aucune erreur",
+      "chaque exemple de référence des documents : les valeurs affichées sont exactement celles attendues, tous indicateurs compris",
+      "une entrée invalide ou incohérente : un message d'erreur clair, jamais de plantage (500, trace, exception)",
+    ],
+  },
+  plan: { minTasks: 4, maxFiles: 4, firstTask: null },
+  agents: { build: "harness-build", planner: "harness-planner", critic: "harness-critic", oracle: "harness-oracle", recette: "harness-recette" },
+  run: { attempts: 3, timeoutMin: 30 },
+  context: { keepResults: 6, batch: 4, keepReasoning: 2, warnRatio: 0.45, contextTokens: 128000 },
+};
+
+const isObj = (x) => x && typeof x === "object" && !Array.isArray(x);
+function merge(a, b) {
+  if (b === undefined) return a;
+  if (Array.isArray(a) && Array.isArray(b)) return b.__replace ? b.filter((x) => x !== "__replace") : [...a, ...b];
+  if (isObj(a) && isObj(b)) {
+    const o = { ...a };
+    for (const [k, v] of Object.entries(b)) {
+      if (Array.isArray(v) && v[0] === "__replace") o[k] = v.slice(1);
+      else o[k] = k in a ? merge(a[k], v) : v;
+    }
+    return o;
+  }
+  return b;
+}
+const readJson = (f) => { try { return JSON.parse(readFileSync(f, "utf8")); } catch { return undefined; } };
+
+export function projectRoot(start = process.cwd()) {
+  try {
+    return execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: start, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || start;
+  } catch {
+    let d = resolve(start);
+    while (d !== dirname(d)) { if (existsSync(join(d, ".harness"))) return d; d = dirname(d); }
+    return resolve(start);
+  }
+}
+
+export function isHarnessProject(root) { return existsSync(join(root, ".harness", "harness.json")); }
+
+export function loadConfig(root = projectRoot()) {
+  const project = readJson(join(root, ".harness", "harness.json")) ?? {};
+  const machine = readJson(join(KIT_HOME, "config.json")) ?? {};
+  const presetName = project.preset ?? machine.preset ?? DEFAULTS.preset;
+  const preset = readJson(join(KIT_HOME, "presets", `${presetName}.json`)) ?? {};
+  let cfg = merge(merge(merge(DEFAULTS, preset), machine), project);
+  cfg.root = root;
+  cfg.enabled = isHarnessProject(root);
+  return cfg;
+}
+
+export const rx = (s, f = "") => { try { return new RegExp(s, f); } catch { return /$^/; } };

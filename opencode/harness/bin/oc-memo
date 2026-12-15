@@ -1,0 +1,130 @@
+#!/usr/bin/env node
+// oc-memo (harness-kit) — mémoire persistante en fichiers Markdown versionnés.
+// Portée projet : <racine git>/.harness/memory/   Portée machine (--global) : ~/.config/opencode/harness/memory/
+//
+//   oc-memo add fait  "texte"   [--tache T05]   fait durable (convention, décision, chemin)
+//   oc-memo add lecon "texte"   [--tache T05]   leçon : erreur rencontrée -> correctif qui marche
+//   oc-memo search "mots clés"                  5 entrées les plus pertinentes (incrémente « vu »)
+//   oc-memo list [fait|lecon|journal]
+//   oc-memo journal "texte" [--tache T05]       (pilote) trace d'avancement
+//   oc-memo inject [fichier_contexte]           (plugin) bloc à épingler dans le prompt système
+//   oc-memo prune                               borne la taille (garde les plus utiles/récentes)
+//   --global : agit sur la mémoire de la machine (leçons valables pour tous les projets)
+//
+// Garanties : une ligne par entrée, 300 caractères max, aucun secret, pas de doublon
+// (similarité de Jaccard >= 0.6 : on renforce l'entrée existante au lieu d'en ajouter une).
+
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+const { KIT_HOME, projectRoot } = await import(join(dirname(fileURLToPath(import.meta.url)), "..", "lib", "config.mjs"));
+
+const GLOBAL = process.argv.includes("--global");
+const ROOT = projectRoot();
+const PROJECT_DIR = join(ROOT, ".harness", "memory");
+const GLOBAL_DIR = join(KIT_HOME, "memory");
+let DIR = GLOBAL ? GLOBAL_DIR : PROJECT_DIR;
+const FILES = { fait: "faits.md", lecon: "lecons.md", journal: "journal.md" };
+const LIMITS = { fait: 60, lecon: 80, journal: 200 };
+const STOP = new Set("le la les un une des de du d l et ou a au aux en dans sur pour par avec sans ne pas plus que qui quoi est sont il elle on ce cet cette ces se sa son ses leur the and of to in is it for on with be not".split(" "));
+const SECRET = /(sk-[A-Za-z0-9_-]{16,}|ATATT[A-Za-z0-9_=-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|PRIVATE KEY|(password|passwd|token|secret|api_key)\s*[=:]\s*\S{6,})/i;
+
+const withDir = (d, fn) => { const prev = DIR; DIR = d; try { return fn(); } finally { DIR = prev; } };
+
+const norm = (s) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+const words = (s) => new Set(norm(s).split(/[^a-z0-9_:\\/.-]+/).map((w) => w.replace(/[.:]+$/, "")).filter((w) => w.length > 2 && !STOP.has(w)));
+const jaccard = (a, b) => { const A = words(a), B = words(b); let i = 0; for (const w of A) if (B.has(w)) i++; return i / Math.max(1, A.size + B.size - i); };
+const today = () => new Date().toISOString().slice(0, 10);
+
+// Format d'une entrée : "- [2026-12-14][T05][vu:3] texte"
+const RE = /^- \[(\d{4}-\d{2}-\d{2})\]\[([^\]]*)\]\[vu:(\d+)\] (.*)$/;
+function load(kind) {
+  const f = join(DIR, FILES[kind]);
+  if (!existsSync(f)) return [];
+  return readFileSync(f, "utf8").split("\n").map((l) => l.match(RE)).filter(Boolean)
+    .map((m) => ({ date: m[1], task: m[2], seen: +m[3], text: m[4], kind }));
+}
+function save(kind, entries) {
+  mkdirSync(DIR, { recursive: true }); // créé seulement à l'écriture : on ne pollue pas les projets
+  const title = { fait: "Faits durables du projet", lecon: "Leçons apprises (erreur -> correctif)", journal: "Journal d'avancement" }[kind];
+  writeFileSync(join(DIR, FILES[kind]), `# ${title}\n<!-- géré par oc-memo : ne pas éditer à la main pendant une session -->\n` +
+    entries.map((e) => `- [${e.date}][${e.task}][vu:${e.seen}] ${e.text}`).join("\n") + "\n");
+}
+function score(entry, query) {
+  const q = words(query), t = words(entry.text + " " + entry.task);
+  let hit = 0; for (const w of q) if (t.has(w)) hit++;
+  if (!hit) return 0;
+  const ageDays = (Date.now() - Date.parse(entry.date)) / 864e5;
+  return hit + Math.min(entry.seen, 5) * 0.2 - Math.min(ageDays, 60) * 0.01;
+}
+function arg(name) { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined; }
+
+function add(kind, text, task = "-") {
+  if (!FILES[kind]) fail(`type inconnu « ${kind} » : fait | lecon`);
+  text = String(text ?? "").replace(/\s+/g, " ").trim();
+  if (text.length < 12) fail("texte trop court : décris le fait ou la leçon en une phrase utile.");
+  if (text.length > 300) fail("300 caractères max : une seule idée par entrée.");
+  if (SECRET.test(text)) fail("refusé : le texte ressemble à un secret.");
+  const entries = load(kind);
+  const dup = kind !== "journal" && entries.find((e) => jaccard(e.text, text) >= 0.6);
+  if (dup) { dup.seen++; dup.date = today(); save(kind, entries); console.log(`déjà connu, renforcé : ${dup.text}`); return; }
+  entries.push({ date: today(), task, seen: 0, text });
+  save(kind, entries.slice(-LIMITS[kind] * 2));
+  console.log(`enregistré (${kind}) : ${text}`);
+}
+function prune() {
+  for (const kind of Object.keys(FILES)) {
+    const e = load(kind);
+    if (e.length <= LIMITS[kind]) continue;
+    if (kind === "journal") { save(kind, e.slice(-LIMITS[kind])); continue; }
+    const keep = [...e].sort((a, b) => (b.seen - a.seen) || b.date.localeCompare(a.date)).slice(0, LIMITS[kind]);
+    save(kind, e.filter((x) => keep.includes(x)));
+  }
+}
+function fail(msg) { console.error(`memo: ${msg}`); process.exit(2); }
+
+const [cmd, a1, a2] = process.argv.slice(2).filter((a) => a !== "--global");
+switch (cmd) {
+  case "add": add(a1, a2, arg("--tache")); prune(); break;
+  case "journal": add("journal", a1, arg("--tache")); prune(); break;
+  case "search": {
+    if (!a1) fail("usage : oc-memo search \"mots clés\"");
+    const all = [...load("fait"), ...load("lecon")];
+    const top = all.map((e) => [score(e, a1), e]).filter(([s]) => s > 0).sort((x, y) => y[0] - x[0]).slice(0, 5).map(([, e]) => e);
+    if (!top.length) { console.log("aucune entrée pertinente."); break; }
+    for (const kind of ["fait", "lecon"]) {
+      const ents = load(kind); let changed = false;
+      for (const t of top) { const e = ents.find((x) => x.text === t.text && t.kind === kind); if (e) { e.seen++; changed = true; } }
+      if (changed) save(kind, ents);
+    }
+    for (const e of top) console.log(`- (${e.kind}, ${e.task}) ${e.text}`);
+    break;
+  }
+  case "list": {
+    for (const kind of a1 ? [a1] : ["fait", "lecon"]) for (const e of load(kind)) console.log(`- (${kind}, ${e.task}, vu ${e.seen}) ${e.text}`);
+    break;
+  }
+  case "inject": {
+    // Bloc compact épinglé dans le prompt système : tous les faits (bornés), 6 leçons
+    // pertinentes pour le contexte donné (fichier de tâche), les 5 dernières lignes du journal.
+    const ctxText = a1 && existsSync(a1) ? readFileSync(a1, "utf8") : "";
+    const faits = load("fait").slice(-25).map((e) => `- ${e.text}`);
+    const lecons = load("lecon").map((e) => [ctxText ? score(e, ctxText) : e.seen, e]).sort((x, y) => y[0] - x[0])
+      .filter(([s]) => s > 0 || !ctxText).slice(0, 6).map(([, e]) => `- ${e.text}`);
+    const journal = load("journal").slice(-5).map((e) => `- ${e.task} ${e.text}`);
+    // Leçons transverses (portée machine) : les 3 plus pertinentes pour la tâche.
+    const glob = existsSync(GLOBAL_DIR) && GLOBAL_DIR !== DIR ? withDir(GLOBAL_DIR, () => load("lecon")) : [];
+    const globTop = glob.map((e) => [ctxText ? score(e, ctxText) : e.seen, e]).sort((x, y) => y[0] - x[0]).filter(([s]) => s > 0 || !ctxText).slice(0, 3).map(([, e]) => `- ${e.text}`);
+    let out = "";
+    if (faits.length) out += `## Faits du projet\n${faits.join("\n")}\n`;
+    if (lecons.length) out += `## Leçons utiles pour cette tâche (déjà payées une fois : ne refais pas l'erreur)\n${lecons.join("\n")}\n`;
+    if (journal.length) out += `## Dernières étapes\n${journal.join("\n")}\n`;
+    if (globTop.length) out += `## Leçons de la machine (tous projets)\n${globTop.join("\n")}\n`;
+    if (out) process.stdout.write(`# Mémoire du projet (oc-memo search <mots> pour en savoir plus ; oc-memo add lecon "<erreur> -> <correctif>" pour enrichir)\n${out}`.slice(0, 4000));
+    break;
+  }
+  case "prune": prune(); break;
+  default:
+    console.log("usage : oc-memo add fait|lecon \"texte\" [--tache Txx] | search \"mots\" | list [fait|lecon|journal] | journal \"texte\" | inject [fichier] | prune");
+    process.exit(cmd ? 2 : 0);
+}

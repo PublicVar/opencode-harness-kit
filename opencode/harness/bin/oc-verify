@@ -1,0 +1,74 @@
+#!/usr/bin/env node
+// oc-verify (harness-kit) — porte de qualité générique, pilotée par .harness/harness.json :
+//   "checks": [{ "name": "tests", "cmd": "npm test", "quick": false, "if": "package.json" }, ...]
+//   quick: true  -> lancé aussi en mode rapide (syntaxe, lint) ; "if" : chemin qui doit exister
+// Puis l'hygiène intégrée : fichiers parasites (débogage, temporaires, racine inattendue) et code mort.
+// Sortie : une ligne par contrôle, détails (40 lignes max) seulement en cas d'échec. Code 0 = vert.
+//   oc-verify [quick]
+import { spawnSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+const { loadConfig, projectRoot, rx } = await import(join(dirname(fileURLToPath(import.meta.url)), "..", "lib", "config.mjs"));
+
+const quick = process.argv[2] === "quick";
+const ROOT = projectRoot();
+const cfg = loadConfig(ROOT);
+let fails = 0;
+const report = (name, ok, out) => {
+  if (ok) { console.log(`OK   ${name}`); return; }
+  fails++; console.log(`FAIL ${name}`);
+  console.log(String(out).split("\n").filter((l) => l.trim()).slice(0, 40).map((l) => `     ${l}`).join("\n"));
+};
+
+for (const c of cfg.checks ?? []) {
+  if (quick && !c.quick) continue;
+  if (c.if && !existsSync(join(ROOT, c.if))) continue;
+  const r = spawnSync("bash", ["-c", c.cmd], { cwd: join(ROOT, c.in ?? "."), encoding: "utf8", timeout: (c.timeoutSec ?? 900) * 1000, maxBuffer: 32 << 20 });
+  let out = (r.stdout ?? "") + (r.stderr ?? "");
+  if (c.okIfEmpty) report(c.name, !out.trim(), out);
+  else report(c.name, r.status === 0, out);
+}
+
+// ---- hygiène
+const H = cfg.hygiene ?? {};
+if (H.enabled !== false) {
+  const bad = [];
+  const walk = (d) => existsSync(d) && statSync(d).isDirectory()
+    ? readdirSync(d, { withFileTypes: true }).filter((e) => !/^(vendor|node_modules|\.venv|venv|var|dist|build|__pycache__|\.git)$/.test(e.name))
+      .flatMap((e) => e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)]) : [];
+  const rootAllow = (H.rootAllow ?? []).map((s) => rx(s));
+  for (const r of H.roots ?? []) {
+    const dir = join(ROOT, r);
+    if (!existsSync(dir)) continue;
+    for (const e of readdirSync(dir, { withFileTypes: true })) if (e.isFile() && !rootAllow.some((re) => re.test(e.name))) bad.push(`fichier inattendu à la racine de ${r === "." ? "projet" : r}/ : ${e.name} (débogage ? supprime-le ou déclare-le dans hygiene.rootAllow)`);
+  }
+  const scratch = rx(H.scratch ?? "$^", "i");
+  const scanned = (H.scanDirs ?? []).flatMap((d) => walk(join(ROOT, d)));
+  for (const f of scanned) if (scratch.test(relative(ROOT, f))) bad.push(`fichier de débogage/temporaire : ${relative(ROOT, f)}`);
+  const DC = H.deadCode;
+  if (DC) {
+    const langs = new Set(DC.languages ?? []);
+    const ext = (f) => f.split(".").pop();
+    const ignore = [/(^|\/)(main|index|cli|app|server|__main__|__init__|conftest|Kernel|setup)\.\w+$/, /(Controller|Command|Subscriber|Listener|Migration)s?\b/, /(^|\/)(tests?|spec)\//, ...(DC.ignore ?? []).map((s) => rx(s))];
+    const refs = [...new Set((DC.refDirs ?? []).flatMap((d) => walk(join(ROOT, d))))].filter((f) => /\.(php|py|[cm]?[jt]sx?|twig|ya?ml|xml|json|html|vue|svelte)$/.test(f));
+    const texts = new Map(refs.map((f) => { try { return [f, readFileSync(f, "utf8")]; } catch { return [f, ""]; } }));
+    for (const f of (DC.sourceDirs ?? []).flatMap((d) => walk(join(ROOT, d)))) {
+      const e = ext(f); const relp = relative(ROOT, f);
+      if (!langs.has(e === "tsx" ? "ts" : e === "jsx" || e === "mjs" || e === "cjs" ? "js" : e) || ignore.some((re) => re.test(relp))) continue;
+      const src = texts.get(f) ?? (() => { try { return readFileSync(f, "utf8"); } catch { return ""; } })();
+      if (/#\[(As[A-Z]\w*|Route)\b|@(app|router)\.(get|post|route)|if __name__ == .__main__./.test(src)) continue; // découverts par attribut / point d'entrée
+      const m = src.match(/^\s*(?:final\s+|abstract\s+|readonly\s+)*(?:class|enum|interface|trait)\s+(\w+)/m)
+        ?? src.match(/^\s*export\s+(?:default\s+)?(?:abstract\s+)?(?:class|function|const)\s+(\w+)/m)
+        ?? (e === "py" ? src.match(/^class\s+(\w+)/m) : null);
+      if (!m) continue;
+      const base = relp.split("/").pop().replace(/\.\w+$/, "");
+      const re = new RegExp(`\\b(${m[1]}|${base})\\b`);
+      if (![...texts].some(([g, t]) => g !== f && re.test(t))) bad.push(`code mort : ${relp} (${m[1]} n'est utilisé nulle part : supprime-le ou branche-le)`);
+    }
+  }
+  report("hygiène (fichiers parasites, code mort)", !bad.length, bad.join("\n"));
+}
+
+console.log(fails ? `ROUGE : ${fails} contrôle(s) en échec` : quick ? "VERT (quick)" : "VERT");
+process.exit(fails ? 1 : 0);
