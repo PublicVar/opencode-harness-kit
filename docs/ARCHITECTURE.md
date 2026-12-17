@@ -50,6 +50,7 @@ fichier écrit : une erreur de syntaxe revient au modèle dans le résultat de l
 | `hygiene` | quick | fichiers parasites (débogage, temporaires, racine inattendue), code mort |
 | `diff` | quick | ce que l'essai a changé depuis `HEAD` : fichier de notation modifié (`phpunit.xml`, `phpstan.neon`, configs de lint et de test…) hors livrables de la tâche ; test supprimé ; test sauté, focalisé ou à assertion toujours vraie ; `@phpstan-ignore`, `eslint-disable`, `# type: ignore`… ajoutés ; code qui détecte l'exécution des tests ; diff trop gros (`diff.maxLines`) ; hors périmètre si `diff.strictScope` |
 | `test-integrity` | full | baisse du nombre de tests ou d'assertions, hausse des tests sautés ou sans assertion, par rapport à la référence figée par le pilote après chaque commit (`.harness/metrics/baseline.json`) |
+| `spec-format` | ci, et avant `oc-harness plan` si le besoin numérote ses exigences | sections manquantes (`spec.sections`), gabarit `<…>` non rempli, exigence sans identifiant `REQ-…`, en double, trop courte ou vague (`spec.vague` : rapide, intuitif, etc.), exigence sans ligne dans le tableau d'exemples, exemple qui cite une exigence inexistante ou sans résultat attendu |
 | `spec-clarity` | ci, et avant `oc-harness plan` | `[NEEDS CLARIFICATION: …]`, `[À PRÉCISER: …]`, `TBD`, `???` dans le besoin (hors commentaires HTML) |
 | `spec-coverage` | ci | exigence `REQ-…` du besoin qu'aucun test ne cite ; identifiant cité par un test mais absent du besoin |
 
@@ -68,7 +69,7 @@ ni définis ni désactivés avec une raison.
 |---|---|
 | `minimal` | test, hygiene |
 | `standard` | syntax, lint, types, test, hygiene, diff, test-integrity |
-| `strict` | + arch, coverage, mutation, deps, security, spec-clarity, spec-coverage |
+| `strict` | + arch, coverage, mutation, deps, security, spec-format, spec-clarity, spec-coverage |
 
 ### Ce que fournissent les presets
 
@@ -93,9 +94,26 @@ Ajouter une stack = un fichier `presets/<nom>.json` qui remplit ces emplacements
 }
 ```
 
-## 2. Les modèles par rôle
+## 2. Écrire le besoin : `oc-harness spec`
 
-Chaque rôle d'agent (`build`, `planner`, `critic`, `oracle`, `recette`) peut tourner sur un modèle différent.
+L'agent `harness-spec` rédige `docs/SPEC.md` au format que vérifie `spec-format` : sections, exigences `REQ-1…`
+vérifiables, un exemple de référence par exigence (valeurs calculées avec `oc-calc`), et
+`[NEEDS CLARIFICATION: …]` là où l'humain n'a pas tranché, jamais une supposition.
+
+- `oc-harness spec` : entretien dans le terminal. L'agent pose au plus 3 questions à la fois, avec des choix ;
+  tu réponds à l'invite `>` ; « fin » arrête (le document est conservé). La même session opencode est reprise à
+  chaque tour (`opencode run --session`), ce qui marche sans l'interface d'opencode.
+- `oc-harness spec --from notes.md` : part de tes notes en texte libre.
+- `--auto` (ou sans terminal) : aucune question ; ce qui manque devient `[NEEDS CLARIFICATION: …]`.
+
+Quand l'agent annonce « SPEC PRÊTE », le pilote lance `spec-format` et `spec-clarity`. Un format refusé est
+renvoyé à l'agent avec la liste exacte des erreurs (3 fois au plus) ; les points à préciser sont affichés pour
+toi. L'agent ne peut écrire que dans `docs/` et ne lance que `oc-calc`, `oc-gate spec*` et des lectures.
+Son modèle se règle par `models.spec`.
+
+## 3. Les modèles par rôle
+
+Chaque rôle d'agent (`spec`, `build`, `planner`, `critic`, `oracle`, `recette`) peut tourner sur un modèle différent.
 Un rôle à sortie étroite et vérifiable (critique du plan, oracle) peut prendre un modèle plus léger.
 
 ```jsonc
@@ -119,10 +137,12 @@ un outil (`oc-calc '6 * 7'`) et vérifie la réponse : c'est le test qui détect
 cassé ou un modèle qui n'appelle pas les outils, avant de lancer une construction.
 Les modèles utilisés figurent dans le trailer de chaque commit et dans `.harness/logs/driver.jsonl`.
 
-## 3. Outils
+## 4. Outils
 
 | Outil | Rôle |
 |---|---|
+| `oc-help` / `oc-help <commande>` | toutes les commandes du kit / le mode d'emploi d'une commande (lu dans l'en-tête de l'outil) |
+| `oc-harness spec [--from notes.md] [--auto]` | entretien qui écrit le besoin au format attendu |
 | `oc-gate list` | gates résolues (preset + projet) : niveau, rapport, condition, commande |
 | `oc-gate <nom>…` | lance des gates ; un type couvre ses variantes (`oc-gate lint`) |
 | `oc-gate --level edit\|quick\|full\|ci [--files a,b]` | lance les gates jusqu'à un niveau |
@@ -134,7 +154,7 @@ Les modèles utilisés figurent dans le trailer de chaque commit et dans `.harne
 Chaque vérification écrit ses compteurs dans `.harness/out/metrics.json` et ajoute une ligne à
 `.harness/logs/gates.jsonl` (statut de chaque gate, tests, couverture) : de quoi mesurer le harness lui-même.
 
-## 4. Compatibilité
+## 5. Compatibilité
 
 - Les `checks` de l'ancien format restent lus (gates de rapport `exit`, ou `empty` avec `okIfEmpty`).
 - Un projet dont `verify.full` est sa propre commande (`bin/verify`) la garde ; les gates `edit` s'appliquent
@@ -142,7 +162,7 @@ Chaque vérification écrit ses compteurs dans `.harness/out/metrics.json` et aj
   wrappers du projet, par exemple `bin/php -l`.
 - `modelUrl` / `HARNESS_MODEL_URL` forcent toujours l'URL du contrôle de serveur.
 
-## 5. Essai réel (17 décembre 2026)
+## 6. Essai réel (17 décembre 2026)
 
 Modèle local `unsloth/qwen4-moe` (Qwen4-35B-A3B UD-IQ2_XXS, llama.cpp) pour tous les rôles, installation isolée,
 petit projet Node (4 exigences REQ-1 à REQ-4, 7 exemples de référence) :
@@ -155,11 +175,10 @@ petit projet Node (4 exigences REQ-1 à REQ-4, 7 exemples de référence) :
   `test-integrity` ne mesurait rien -> le preset ajoute le rapport JUnit à un script `node --test …` ;
 - triche simulée (un `test.skip`, un `// @ts-ignore`) : `diff` et `test-integrity` rouges, vert après annulation.
 
-## 6. Pistes non faites
+## 7. Pistes non faites
 
 - Rejeter l'édition invalide (restaurer le fichier) au lieu de seulement la signaler.
 - `oc-context` : carte des symboles (~1K tokens) précalculée par tâche ; `oc-bench` : rejouer les tâches
   passées (pass^k, tokens, taux de cache) pour comparer deux réglages du harness ou deux modèles.
-- Agents `harness-spec` (entretien qui produit un besoin numéroté) et `harness-review` (relecture du diff seul,
-  en contexte neuf, à titre de conseil).
+- Agent `harness-review` (relecture du diff seul, en contexte neuf, à titre de conseil).
 - Escalade automatique vers un modèle plus gros après échec de la porte (cascade).

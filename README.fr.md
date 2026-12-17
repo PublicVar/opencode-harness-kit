@@ -61,9 +61,9 @@ Variables d'environnement :
 | Où | Quoi |
 |---|---|
 | `~/.config/opencode/plugins/` | `harness-guard.ts`, `harness-context.ts`, `harness-memory.ts`, chargés par toute instance d'opencode |
-| `~/.config/opencode/opencode.jsonc` | 5 agents (`harness-build`, `-planner`, `-critic`, `-oracle`, `-recette`) et les permissions des outils `oc-*`, entre marqueurs `>>> harness-kit`. Le reste de la config n'est pas touché ; le fichier est créé s'il n'existe pas. |
+| `~/.config/opencode/opencode.jsonc` | 6 agents (`harness-spec`, `-build`, `-planner`, `-critic`, `-oracle`, `-recette`) et les permissions des outils `oc-*`, entre marqueurs `>>> harness-kit`. Le reste de la config n'est pas touché ; le fichier est créé s'il n'existe pas. |
 | `~/.config/opencode/harness/` | outils, bibliothèque de config, presets, gabarits, mémoire machine, journaux hors projet |
-| `~/.local/bin/` | liens `oc-harness`, `oc-verify`, `oc-gate`, `oc-doctor`, `oc-memo`, `oc-calc`, `oc-probe`, `oc-live` |
+| `~/.local/bin/` | liens `oc-harness`, `oc-verify`, `oc-gate`, `oc-doctor`, `oc-help`, `oc-memo`, `oc-calc`, `oc-probe`, `oc-live` |
 
 Une sauvegarde horodatée de la config est faite à chaque installation (`~/.config/opencode/backup-harness-*`).
 
@@ -88,7 +88,8 @@ Une sauvegarde horodatée de la config est faite à chaque installation (`~/.con
 
 Un projet harness est un projet qui contient `.harness/harness.json`. Le pilote y ajoute :
 - une boucle externe : une session neuve par tentative, carte de tâche épinglée, outils inutiles retirés ;
-- une porte de qualité faite de **gates** nommées et indépendantes de la stack (syntax, lint, types, test…) que le preset remplit, plus des gates intégrées contre la triche sur les tests (`diff`, `test-integrity`) et contre un besoin flou ou non testé (`spec-clarity`, `spec-coverage`) ;
+- une porte de qualité faite de **gates** nommées et indépendantes de la stack (syntax, lint, types, test…) que le preset remplit, plus des gates intégrées contre la triche sur les tests (`diff`, `test-integrity`) et contre un besoin mal formé, flou ou non testé (`spec-format`, `spec-clarity`, `spec-coverage`) ;
+- un agent d'entretien (`oc-harness spec`, agent `harness-spec`) qui écrit le besoin dans ce format avec toi ;
 - un contrôle de syntaxe après chaque fichier écrit par un agent (gates de niveau `edit`), rendu dans le résultat de l'outil ;
 - un modèle par rôle d'agent (`models`), refusé s'il ne tourne pas sur cette machine (`models.localOnly`) ;
 - le contrôle des livrables, les vérifications du plan filtrées et corrigées ;
@@ -106,7 +107,9 @@ L'usage interactif d'opencode n'est pas bridé : les règles de pilotage ne s'ap
 ```bash
 cd mon-projet
 oc-harness init                 # détecte la stack (php-symfony, node, python, generic) ou --preset X
-$EDITOR docs/SPEC.md            # le besoin + des EXEMPLES DE RÉFÉRENCE (ils deviennent l'oracle des tests)
+oc-harness spec                 # entretien avec l'agent harness-spec : écrit docs/SPEC.md au format attendu
+                                # (exigences REQ-1…, exemples de référence) ; ou : oc-harness spec --from notes.md
+$EDITOR docs/SPEC.md            # relis : le besoin + des EXEMPLES DE RÉFÉRENCE (ils deviennent l'oracle des tests)
 $EDITOR AGENTS.md .harness/harness.json   # stack, conventions, paquets autorisés, sonde
 git add -A && git commit -m "besoin"
 oc-doctor --smoke               # outils, gates exigées par le profil, modèles (locaux, connus, joignables, appel d'outil)
@@ -137,8 +140,8 @@ Les tableaux s'ajoutent ; `["__replace", …]` remplace. Clés principales :
 | `verify.full` / `verify.quick` | porte de qualité (défaut : `oc-verify`, qui lance les gates) | `"bin/verify"` |
 | `gates` | gates nommées `{cmd, report, file, level, scope, match, if, min, fallback, off}` ; voir [ARCHITECTURE.md](docs/ARCHITECTURE.md) | `{"test":{"cmd":"npx vitest run --reporter=junit --outputFile=.harness/out/junit.xml","report":"junit","file":".harness/out/junit.xml"}}` |
 | `profile` | types de gates attendus par `oc-doctor` : `minimal`, `standard`, `strict` | `"strict"` |
-| `diff`, `spec` | réglages de la gate intégrée `diff` (`maxLines`, `grading`, `forbid`, `strictScope`) et des gates du besoin (`unresolved`, `idPattern`) | `{"maxLines":400}` |
-| `models` | modèle par rôle (`default`, `build`, `planner`, `critic`, `oracle`, `recette`) et `localOnly` (défaut `true`) | `{"default":"llamacpp/qwen3-coder","critic":"llamacpp/gemma4"}` |
+| `diff`, `spec` | réglages de la gate intégrée `diff` (`maxLines`, `grading`, `forbid`, `strictScope`) et des gates du besoin (`sections`, `vague`, `unresolved`, `idPattern`) | `{"maxLines":400}` |
+| `models` | modèle par rôle (`default`, `spec`, `build`, `planner`, `critic`, `oracle`, `recette`) et `localOnly` (défaut `true`) | `{"default":"llamacpp/qwen3-coder","critic":"llamacpp/gemma4"}` |
 | `checks` | ancien format, toujours lu : `{name, cmd, quick, if, okIfEmpty}` | `{"name":"tests","cmd":"npm test","if":"package.json"}` |
 | `hygiene` | fichiers parasites et code mort (php, py, js, ts) | `{"deadCode":{"sourceDirs":["src"]}}` |
 | `paths` | `deliverableRoot`, `tests` (préfixes), `testFile` (regex), `containerRoots` | `{"containerRoots":[["/app/","app/"]]}` |
@@ -160,7 +163,8 @@ Les tableaux s'ajoutent ; `["__replace", …]` remplace. Clés principales :
 
 | Outil | Rôle |
 |---|---|
-| `oc-harness` | pilote : `init`, `plan`, `run`, `recette`, `status`, `card`, `config`, `models` ; `--model fournisseur/modèle` |
+| `oc-help` | liste toutes les commandes du kit ; `oc-help <commande>` affiche son mode d'emploi |
+| `oc-harness` | pilote : `init`, `spec`, `plan`, `run`, `recette`, `status`, `card`, `config`, `models`, `help` ; `--model fournisseur/modèle` |
 | `oc-verify` | porte de qualité : les gates jusqu'au niveau `full` (`quick`, `ci` pour les autres) ; n'affiche que les échecs |
 | `oc-gate` | `list` des gates, lancer certaines (`oc-gate test types`), un niveau (`--level edit --files a.php`), `--record` la référence des tests |
 | `oc-doctor` | diagnostic : outils, gates exigées par le profil, modèles par rôle, versions ; `--smoke` fait appeler un outil à chaque modèle |

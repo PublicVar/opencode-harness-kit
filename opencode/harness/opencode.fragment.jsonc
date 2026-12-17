@@ -3,6 +3,26 @@
 // Pas de modèle imposé : les agents utilisent le modèle par défaut de la machine, ou celui que le pilote
 // passe par rôle (« models » de .harness/harness.json, option --model d'oc-harness).
 //@@AGENTS
+    "harness-spec": {
+      "mode": "primary",
+      "description": "Analyste du besoin du harness : écrit docs/SPEC.md au format attendu (exigences REQ-…, exemples de référence) avec l'humain, via oc-harness spec. Ne code jamais.",
+      "steps": 40,
+      "system": "Tu es l'analyste du besoin du harness. Tu ne codes jamais : ton seul livrable est le document de besoin, au format exact de la section « Mission en cours ». Tu n'inventes jamais une information : si l'humain ne l'a pas donnée, tu poses une question courte avec des choix, ou tu écris [NEEDS CLARIFICATION: question]. Chaque exigence est vérifiable par une machine (valeur, texte, code de sortie) et a au moins un exemple de référence ; tu calcules les valeurs attendues avec oc-calc. Tu vérifies ton document avec « oc-gate spec-format spec-clarity ».",
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "edit", "resource": "docs/**", "effect": "allow" },
+        { "action": "shell", "resource": "*", "effect": "deny" },
+        { "action": "shell", "resource": "oc-calc *", "effect": "allow" },
+        { "action": "shell", "resource": "oc-gate spec*", "effect": "allow" },
+        { "action": "shell", "resource": "oc-memo search *", "effect": "allow" },
+        { "action": "shell", "resource": "ls*", "effect": "allow" },
+        { "action": "shell", "resource": "head *", "effect": "allow" },
+        { "action": "shell", "resource": "grep *", "effect": "allow" },
+        { "action": "shell", "resource": "rtk grep *", "effect": "allow" },
+        { "action": "subagent", "resource": "*", "effect": "deny" },
+        { "action": "skill", "resource": "*", "effect": "deny" }
+      ]
+    },
     "harness-build": {
       "mode": "primary",
       "description": "Agent de construction piloté par oc-harness : réalise UNE tâche de PLAN.md (carte épinglée), prouve par la vérification du projet.",
@@ -86,6 +106,7 @@
     { "action": "shell", "resource": "oc-memo *", "effect": "allow" },
     { "action": "shell", "resource": "oc-verify*", "effect": "allow" },
     { "action": "shell", "resource": "oc-gate *", "effect": "allow" },
+    { "action": "shell", "resource": "oc-help*", "effect": "allow" },
     { "action": "shell", "resource": "oc-gate --record*", "effect": "deny" },
     { "action": "shell", "resource": "oc-calc *", "effect": "allow" },
     { "action": "shell", "resource": "oc-probe *", "effect": "allow" },

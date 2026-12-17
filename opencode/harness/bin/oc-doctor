@@ -24,7 +24,7 @@ const has = (c) => spawnSync("bash", ["-c", `command -v ${c}`], { encoding: "utf
 
 section("outils");
 for (const t of ["opencode", "git", "node", "curl"]) has(t) ? out("OK", t) : out("FAIL", `${t} introuvable dans le PATH`);
-for (const t of ["oc-harness", "oc-verify", "oc-gate", "oc-memo", "oc-calc", "oc-probe"]) if (!has(t)) out("FAIL", `${t} introuvable : relance l'installeur du kit (liens dans ~/.local/bin)`);
+for (const t of ["oc-harness", "oc-verify", "oc-gate", "oc-help", "oc-memo", "oc-calc", "oc-probe"]) if (!has(t)) out("FAIL", `${t} introuvable : relance l'installeur du kit (liens dans ~/.local/bin)`);
 
 section("projet");
 if (!cfg.enabled) { out("FAIL", `pas de projet harness ici (${ROOT}) : lance « oc-harness init »`); process.exit(1); }

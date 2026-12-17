@@ -13,15 +13,18 @@
 // Le pilote n'écrit jamais de code : tout passe par opencode et son modèle.
 //
 //   oc-harness init [--preset php-symfony|node|python|generic] [--force]
+//   oc-harness spec [--from notes.md] [--auto]   entretien avec l'agent harness-spec : écrit docs/SPEC.md au format
+//                  attendu (REQ-…, exemples), vérifié par les gates spec-format et spec-clarity
 //   oc-harness plan [--force] [--no-critique] [--no-spec-check]
 //   oc-harness run [--only T05] [--from T05] [--attempts 3] [--keep-going] [--retry-blocked]
 //                  [--no-merge] [--no-oracle] [--no-repair] [--timeout MIN]
 //   oc-harness recette [--rounds 2] [...options de run]
-//   oc-harness status | card T05 | config | models
+//   oc-harness status | card T05 | config | models | help
 // Option commune : --model fournisseur/modèle (tous les rôles ; sinon models.<rôle> de la config).
 
 import { spawnSync } from "node:child_process";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createInterface } from "node:readline/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 const LIB = join(dirname(fileURLToPath(import.meta.url)), "..", "lib");
@@ -51,6 +54,13 @@ const say = (s) => console.log(`[harness] ${s}`);
 const tail = (s, n = 40) => String(s ?? "").split("\n").filter((l) => l.trim()).slice(-n).join("\n");
 const head = (s, n = 40) => String(s ?? "").split("\n").filter((l) => l.trim()).slice(0, n).join("\n");
 const q = (s) => JSON.stringify(s);
+
+if (cmd === "help" || cmd === "--help" || cmd === "-h") {
+  const lines = readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1);
+  console.log(lines.slice(0, lines.findIndex((l) => !l.startsWith("//"))).map((l) => l.replace(/^\/\/ ?/, "")).join("\n").trim());
+  console.log("\nToutes les commandes du kit : oc-help");
+  process.exit(0);
+}
 
 // ================================================================= init
 if (cmd === "init") {
@@ -106,7 +116,7 @@ ${JSON.stringify({
   const add = lines.filter((l) => !cur.split("\n").includes(l));
   if (add.length) { appendFileSync(gi, (cur && !cur.endsWith("\n") ? "\n" : "") + "# harness-kit\n" + add.join("\n") + "\n"); say(".gitignore complété"); }
   if (sh("git rev-parse --is-inside-work-tree").status !== 0) { sh("git init -q"); say("dépôt git initialisé (le pilote committe chaque tâche validée)"); }
-  say("Étapes suivantes : écris docs/SPEC.md (le besoin), ajuste AGENTS.md et .harness/harness.json, committe, puis « oc-harness plan ».");
+  say("Étapes suivantes : écris docs/SPEC.md (le besoin ; « oc-harness spec » t'aide à le rédiger), ajuste AGENTS.md et .harness/harness.json, committe, puis « oc-doctor --smoke » et « oc-harness plan ».");
   process.exit(0);
 }
 
@@ -424,8 +434,10 @@ function validatePlan(file, start = 1, min = cfg.plan.minTasks) {
 function plan() {
   if (existsSync(PLAN) && !flag("--force")) { say("PLAN.md existe déjà (--force pour replanifier)."); return true; }
   if (!flag("--no-spec-check")) {
-    const sc = runGates(cfg, ROOT, { names: ["spec-clarity"], record: false });
-    if (!sc.ok) { console.log(formatResults(sc.results)); say("le besoin contient des points à préciser : complète-le (ou --no-spec-check) avant de planifier."); return false; }
+    const specText = existsSync(join(ROOT, cfg.docs.spec)) ? readFileSync(join(ROOT, cfg.docs.spec), "utf8") : "";
+    const numbered = rx(cfg.spec?.idPattern ?? "$^").test(specText); // format REQ-… adopté : on le vérifie aussi
+    const sc = runGates(cfg, ROOT, { names: numbered ? ["spec-format", "spec-clarity"] : ["spec-clarity"], record: false });
+    if (!sc.ok) { console.log(formatResults(sc.results)); say("le besoin est incomplet : corrige-le (oc-harness spec peut t'aider ; ou --no-spec-check) avant de planifier."); return false; }
   }
   let feedback = "", critiqued = false;
   for (let attempt = 1; attempt <= ATTEMPTS + 1; attempt++) {
@@ -559,22 +571,101 @@ ${text.slice(0, 2500)}
 // ================================================================= boucle
 function preflight() {
   for (const c of cfg.setup ?? []) sh(c, { timeout: 10 * 60e3 });
+  checkModels();
+  for (const t of ["opencode", "git", "node", "oc-memo"]) if (sh(`command -v ${t}`).status !== 0) { say(`pré-vol : ${t} introuvable (PATH). Arrêt.`); process.exit(4); }
+  for (const p of cfg.preflight ?? []) if (sh(p.cmd, { timeout: 120e3 }).status !== 0) { say(`pré-vol : ${p.name} en échec — ${p.why ?? p.cmd}. Arrêt.`); process.exit(4); }
+}
+function checkModels(roles = Object.keys(MODELS)) {
   // Modèles : connus d'opencode, locaux (models.localOnly), serveurs joignables.
+  const SEL = Object.fromEntries(roles.map((r) => [r, MODELS[r]]));
   const info = opencodeInfo(ROOT), known = knownModels(ROOT);
-  const problems = info ? modelProblems(cfg, MODELS, info, known) : ["configuration opencode illisible (opencode debug config)"];
+  const problems = info ? modelProblems(cfg, SEL, info, known) : ["configuration opencode illisible (opencode debug config)"];
   if (problems.length) { for (const p of problems) say(`pré-vol : ${p}`); say("Arrêt (oc-harness models pour le détail)."); process.exit(4); }
   defaultModel = info.model;
   const urls = process.env.HARNESS_MODEL_URL ?? cfg.modelUrl
     ? [process.env.HARNESS_MODEL_URL ?? cfg.modelUrl]
-    : [...new Set(Object.values(MODELS).map((s) => describeModel(s, info, known).baseURL).filter(Boolean).map((b) => b.replace(/\/+$/, "") + "/models"))];
+    : [...new Set(Object.values(SEL).map((s) => describeModel(s, info, known).baseURL).filter(Boolean).map((b) => b.replace(/\/+$/, "") + "/models"))];
   for (const u of urls) {
     const code = sh(`curl -s -m 10 -o /dev/null -w '%{http_code}' ${q(u)}`).stdout.trim();
     if (!code || code === "000") { say(`pré-vol : serveur du modèle injoignable (${u}). Arrêt.`); process.exit(4); }
   }
   if (!urls.length) say("pré-vol : URL du serveur du modèle inconnue, contrôle sauté (règle modelUrl dans .harness/harness.json).");
-  say(`modèles : ${[...new Set(Object.entries(MODELS).map(([r, m]) => `${r}=${m ?? info.model}`))].join(", ")}`);
-  for (const t of ["opencode", "git", "node", "oc-memo"]) if (sh(`command -v ${t}`).status !== 0) { say(`pré-vol : ${t} introuvable (PATH). Arrêt.`); process.exit(4); }
-  for (const p of cfg.preflight ?? []) if (sh(p.cmd, { timeout: 120e3 }).status !== 0) { say(`pré-vol : ${p.name} en échec — ${p.why ?? p.cmd}. Arrêt.`); process.exit(4); }
+  say(`modèles : ${[...new Set(Object.entries(SEL).map(([r, m]) => `${r}=${m ?? info.model}`))].join(", ")}`);
+}
+
+// ================================================================= besoin (entretien avec harness-spec)
+const SPEC_MISSION = (specFile, notes, auto) => `## Mission : rédiger le document de besoin ${specFile} avec l'humain (tu ne codes jamais)
+Format OBLIGATOIRE (vérifié par la machine : oc-gate spec-format spec-clarity) :
+- sections « ## Demande », « ## Contraintes techniques », « ## Exigences », « ## Exemples de référence », puis « ## Qualité attendue » ;
+- Exigences : une par ligne, « - REQ-1 <entrée, action et résultat attendu, vérifiables> », identifiants uniques REQ-1, REQ-2… ;
+- Exemples de référence : tableau « | Exigence | Entrée | Résultat attendu | », au moins une ligne par exigence,
+  résultat EXACT (valeur chiffrée, texte affiché, code de sortie, message d'erreur) ; ils serviront d'oracle aux tests ;
+- aucun mot vague (rapide, simple, intuitif, convivial, moderne, etc., « … ») : un critère mesurable à la place ;
+- aucun « <…> » du gabarit restant ;
+- ce que l'humain n'a pas tranché s'écrit « [NEEDS CLARIFICATION: question précise] » à l'endroit concerné : jamais de supposition.
+Méthode :
+1. Lis ${specFile} (brouillon ou gabarit)${notes ? ` et les notes ${notes}` : ""}.
+2. ${auto
+    ? "Mode sans humain : ne pose aucune question. Écris le document complet maintenant ; chaque information manquante devient un [NEEDS CLARIFICATION: …]."
+    : "S'il manque une information, pose AU PLUS 3 questions numérotées, courtes, chacune avec des choix proposés (a, b, c), puis arrête-toi : l'humain répondra au message suivant. Écris le document dès que tu sais quoi y mettre (tu peux le compléter au fil des réponses)."}
+3. Calcule chaque résultat attendu chiffré avec oc-calc, jamais de tête.
+4. Après chaque écriture : lance « oc-gate spec-format spec-clarity » et corrige les erreurs de format.
+5. Termine chaque message soit par tes questions, soit par une ligne seule « SPEC PRÊTE » quand le document est écrit et au format.`;
+
+/** Un tour d'entretien : même session opencode d'un tour à l'autre ; rend le texte du dernier message. */
+function specTurn(session, message) {
+  const model = MODELS.spec;
+  const r = spawnSync("opencode", ["run", "--standalone", "--agent", A.spec, "--session", session, ...(model ? ["--model", model] : []), "--title", "harness spec", "--format", "json", message],
+    { cwd: ROOT, encoding: "utf8", timeout: TIMEOUT_MIN * 60e3, maxBuffer: 256 << 20, env: { ...process.env, HARNESS_TASK: TASK } });
+  appendFileSync(join(RUNS, `${session}.jsonl`), (r.stdout ?? "") + (r.stderr ? `\n#STDERR\n${r.stderr}` : ""));
+  const parts = new Map(); let lastMsg = null, error = null;
+  for (const l of (r.stdout ?? "").split("\n")) {
+    let ev; try { ev = JSON.parse(l); } catch { continue; }
+    if (ev?.type === "error") error = ev.error?.message ?? "erreur inconnue";
+    const t = ev?.part?.text ?? ev?.text, id = ev?.part?.messageID ?? "?";
+    if (typeof t === "string" && t.trim()) { if (id !== lastMsg) { lastMsg = id; parts.set(id, []); } parts.get(id).push(t); }
+  }
+  if (r.error?.code === "ETIMEDOUT") error = `aucune réponse en ${TIMEOUT_MIN} min`;
+  return { text: lastMsg ? parts.get(lastMsg).join("\n") : "", error };
+}
+
+async function spec() {
+  const specFile = cfg.docs.spec;
+  const notes = opt("--from");
+  if (notes && !existsSync(join(ROOT, notes))) { say(`notes introuvables : ${notes}`); process.exit(2); }
+  const auto = flag("--auto") || !process.stdin.isTTY;
+  checkModels(["spec"]);
+  writeFileSync(TASK, SPEC_MISSION(specFile, notes, auto));
+  const session = `ses_harnessspec${Date.now()}`; // opencode exige le préfixe « ses »
+  const rl = auto ? null : createInterface({ input: process.stdin, output: process.stdout });
+  if (!auto) say(`entretien sur ${specFile} : réponds aux questions ; « fin » pour arrêter. Le document est écrit au fil de l'eau.`);
+  let message = notes ? `Rédige le besoin à partir des notes ${notes}.` : `Commence : lis ${specFile}, puis pose tes premières questions.`;
+  let fixes = 0;
+  for (let turn = 1; turn <= 40; turn++) {
+    say("(le modèle travaille…)");
+    const t = specTurn(session, message);
+    if (t.error) { say(`erreur du modèle : ${t.error}`); break; }
+    console.log(`\n${t.text.trim()}\n`);
+    if (/^\s*SPEC PR[ÊE]TE\s*$/m.test(t.text) || auto) {
+      const g = runGates(cfg, ROOT, { names: ["spec-format", "spec-clarity"], record: false });
+      const fmt = g.results.find((r) => r.name === "spec-format"), clar = g.results.find((r) => r.name === "spec-clarity");
+      log({ task: "SPEC", turn, format: fmt?.status, clarity: clar?.status });
+      if (fmt?.status === "fail") {
+        if (fixes++ < 3) { say(`format refusé par spec-format : correction demandée au modèle (${fixes}/3)`); message = `La vérification automatique refuse ${specFile}. Corrige exactement ces points, relance oc-gate spec-format, puis termine par SPEC PRÊTE :\n${fmt.detail}`; continue; }
+        console.log(formatResults([fmt])); say("format toujours refusé : corrige ces points à la main, ou relance oc-harness spec."); break;
+      }
+      if (clar?.status === "fail") {
+        console.log(formatResults([clar]));
+        if (auto) { say(`${specFile} écrit, au format ; réponds aux points à préciser ci-dessus (dans le document, ou avec « oc-harness spec »), puis committe et lance oc-harness plan.`); break; }
+        say("Il reste ces points à préciser : réponds-y (ou « fin »).");
+      } else { say(`${specFile} est au format (${fmt?.summary}). Relis-le, committe-le, puis : oc-doctor --smoke et oc-harness plan.`); break; }
+    }
+    if (auto) break;
+    const answer = (await rl.question("> ")).trim();
+    if (/^(fin|stop|q|quit|exit)$/i.test(answer)) { say(`arrêt. Reprendre : oc-harness spec (le document ${specFile} est conservé).`); break; }
+    message = answer || "Continue.";
+  }
+  rl?.close();
 }
 function runPlan() {
   if (dirty()) { say("arbre git non propre : committe ou mets de côté tes changements avant de lancer le pilote."); process.exit(2); }
@@ -614,7 +705,8 @@ function runPlan() {
   }
 }
 
-if (cmd === "plan") { if (dirty()) { say("arbre git non propre : committe d'abord."); process.exit(2); } preflight(); process.exit(plan() ? 0 : 1); }
+if (cmd === "spec") { await spec(); process.exit(0); }
+else if (cmd === "plan") { if (dirty()) { say("arbre git non propre : committe d'abord."); process.exit(2); } preflight(); process.exit(plan() ? 0 : 1); }
 else if (cmd === "status") {
   const ts = parsePlan();
   for (const t of ts) console.log(`${{ " ": "·", x: "✔", "!": "✘" }[t.state]} ${t.id} ${t.title}`);
@@ -628,5 +720,5 @@ else if (cmd === "status") {
   if (cmd === "recette") for (let r = 1; r <= +opt("--rounds", 2); r++) { if (!recette(r)) break; runPlan(); }
   say("plan terminé.");
 } else {
-  console.log("usage : oc-harness init [--preset P] | plan [--force] | run [options] | recette [--rounds N] | status | card Txx | config | models  (--model fournisseur/modèle)");
+  console.log("usage : oc-harness init [--preset P] | spec [--from notes.md] [--auto] | plan [--force] | run [options] | recette [--rounds N] | status | card Txx | config | models | help  (--model fournisseur/modèle)");
 }

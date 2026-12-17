@@ -27,6 +27,7 @@ export const DEFAULTS = {
     hygiene: { builtin: true, level: "quick" },
     diff: { builtin: true, level: "quick" },
     "test-integrity": { builtin: true, level: "full" },
+    "spec-format": { builtin: true, level: "ci" },
     "spec-clarity": { builtin: true, level: "ci" },
     "spec-coverage": { builtin: true, level: "ci" },
   },
@@ -35,7 +36,7 @@ export const DEFAULTS = {
   profiles: {
     minimal: ["test", "hygiene"],
     standard: ["syntax", "lint", "types", "test", "hygiene", "diff", "test-integrity"],
-    strict: ["syntax", "lint", "types", "arch", "test", "coverage", "mutation", "deps", "security", "hygiene", "diff", "test-integrity", "spec-clarity", "spec-coverage"],
+    strict: ["syntax", "lint", "types", "arch", "test", "coverage", "mutation", "deps", "security", "hygiene", "diff", "test-integrity", "spec-format", "spec-clarity", "spec-coverage"],
   },
   // Gate intégrée « diff » : ce que l'essai a changé depuis HEAD (anti-triche, taille, fichiers de notation).
   diff: {
@@ -56,15 +57,21 @@ export const DEFAULTS = {
       { re: "PHPUNIT_COMPOSER_INSTALL|__PHPUNIT_|process\\.env\\.(VITEST|JEST_WORKER_ID)|PYTEST_CURRENT_TEST|[\"']pytest[\"']\\s+in\\s+sys\\.modules", in: "src", why: "le code détecte l'exécution des tests (triche probable)" },
     ],
   },
-  // Gates intégrées « spec-clarity » (points à préciser) et « spec-coverage » (exigences REQ-… citées par un test).
+  // Gates intégrées du besoin : « spec-format » (sections, exigences REQ-… avec exemple, ni gabarit ni formulation
+  // vague), « spec-clarity » (points à préciser) et « spec-coverage » (exigences citées par un test).
+  // Le pilote lance spec-clarity avant de planifier, et spec-format si le besoin numérote ses exigences.
   spec: {
     unresolved: ["\\[NEEDS CLARIFICATION", "\\[(À|A) PRÉCISER", "\\bTBD\\b", "\\?\\?\\?"],
     idPattern: "\\bREQ-[A-Za-z0-9_-]*[A-Za-z0-9]",
+    sections: ["Demande", "Contraintes techniques", "Exigences", "Exemples de référence"],
+    vague: ["\\brapide(ment)?\\b", "\\bfacile(ment)?\\b", "\\bintuiti(f|ve)\\b", "\\bconvivial", "\\bergonomique", "\\bmoderne\\b",
+      "\\betc\\b", "\\.\\.\\.|…", "\\bsi possible\\b", "\\béventuellement\\b", "\\bapproprié", "\\bcorrectement\\b",
+      "\\buser[- ]friendly\\b", "\\bfast\\b", "\\beasy\\b"],
   },
   // Modèles par rôle (format opencode « fournisseur/modèle ») : null = modèle par défaut d'opencode.
   // Priorité : oc-harness --model, puis HARNESS_MODEL, puis le rôle, puis « default ».
   // localOnly : le pilote refuse tout modèle dont le serveur n'est pas sur cette machine.
-  models: { default: null, build: null, planner: null, critic: null, oracle: null, recette: null, localOnly: true },
+  models: { default: null, spec: null, build: null, planner: null, critic: null, oracle: null, recette: null, localOnly: true },
   hygiene: {
     enabled: true,
     roots: ["."],                       // dossiers dont la racine ne doit contenir que des fichiers attendus
@@ -112,7 +119,7 @@ export const DEFAULTS = {
     ],
   },
   plan: { minTasks: 4, maxFiles: 4, firstTask: null },
-  agents: { build: "harness-build", planner: "harness-planner", critic: "harness-critic", oracle: "harness-oracle", recette: "harness-recette" },
+  agents: { spec: "harness-spec", build: "harness-build", planner: "harness-planner", critic: "harness-critic", oracle: "harness-oracle", recette: "harness-recette" },
   run: { attempts: 3, timeoutMin: 30 },
   context: { keepResults: 6, batch: 4, keepReasoning: 2, warnRatio: 0.45, contextTokens: 128000 },
 };

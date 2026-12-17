@@ -245,3 +245,75 @@ describe("preset node", () => {
     }
   });
 });
+
+const GOOD_SPEC = `# Besoin
+## Demande
+Calculer un prix TTC.
+## Contraintes techniques
+Node 24, aucune dépendance.
+## Exigences
+- REQ-1 prixTTC(ht, taux) rend ht × (1 + taux / 100), arrondi au centime.
+- REQ-2 Une entrée non numérique affiche « Erreur: entrée invalide » et sort avec le code 1.
+## Exemples de référence
+| Exigence | Entrée | Résultat attendu |
+|---|---|---|
+| REQ-1 | prixTTC(100, 20) | 120 |
+| REQ-2 | cli abc | Erreur: entrée invalide (code 1) |
+## Qualité attendue
+Tests verts.
+`;
+
+describe("spec-format", () => {
+  test("besoin conforme : vert ; gabarit, vague, doublon, exemple manquant ou orphelin : rouge", () => {
+    const ok = project({ ...ONLY_BUILTIN, docs: { spec: "docs/SPEC.md" } }, { "docs/SPEC.md": GOOD_SPEC });
+    const r = run(ok, { names: ["spec-format"] });
+    expect(status(r, "spec-format")).toBe("ok"); expect(r.results[0].summary).toBe("2 exigence(s), 2 avec exemple");
+    const bad = GOOD_SPEC.replace("Node 24, aucune dépendance.", "<langage, versions>")
+      .replace("- REQ-2 Une entrée", "- REQ-1 Une interface intuitive et rapide, une entrée")
+      .replace("| REQ-2 | cli abc |", "| REQ-9 | cli abc |").replace("## Demande", "## Besoin global");
+    const d = detail(run(project({ ...ONLY_BUILTIN, docs: { spec: "docs/SPEC.md" } }, { "docs/SPEC.md": bad }), { names: ["spec-format"] }), "spec-format");
+    for (const m of ["section manquante : « ## Demande »", "gabarit non rempli", "identifiant en double REQ-1", "formulation vague « rapide »", "exemple pour REQ-9, absente des exigences"]) expect(d).toContain(m);
+    const tpl = readFileSync(join(import.meta.dir, "..", "opencode", "harness", "templates", "SPEC.md"), "utf8");
+    expect(status(run(project({ ...ONLY_BUILTIN, docs: { spec: "docs/SPEC.md" } }, { "docs/SPEC.md": tpl }), { names: ["spec-format"] }), "spec-format")).toBe("fail");
+  });
+});
+
+describe("oc-harness spec (faux opencode)", () => {
+  test("mode sans humain : format refusé -> correction demandée au même agent, même session, puis accepté", async () => {
+    // Serveur de modèle factice dans un autre processus (spawnSync bloque celui du test).
+    const server = Bun.spawn(["node", "-e", `const s = require("http").createServer((q, r) => r.end("{}")).listen(0, "127.0.0.1", () => console.log(s.address().port))`], { stdout: "pipe" });
+    const reader = server.stdout.getReader();
+    const port = Number(new TextDecoder().decode((await reader.read()).value).trim());
+    try {
+      const root = project({ preset: "generic", docs: { spec: "docs/SPEC.md" }, models: { spec: "local/m" } }, { "docs/SPEC.md": "# Besoin\n" });
+      const bin = mkdtempSync(join(tmpdir(), "hk-fakeoc-"));
+      const good = JSON.stringify(GOOD_SPEC), bad = JSON.stringify(GOOD_SPEC.replace(/\| REQ-2 .*\n/, ""));
+      writeFileSync(join(bin, "opencode"), `#!/usr/bin/env node
+const fs = require("fs"), a = process.argv.slice(2), log = ${JSON.stringify(join(bin, "calls.log"))};
+if (a[0] === "debug") { console.log(JSON.stringify({ model: { providerID: "local", model: "m" }, providers: { local: { settings: { baseURL: "http://127.0.0.1:${port}/v1" } } } })); process.exit(0); }
+if (a[0] === "models") { console.log("local/m"); process.exit(0); }
+fs.appendFileSync(log, JSON.stringify(a) + "\\n");
+const n = fs.readFileSync(log, "utf8").trim().split("\\n").length;
+fs.writeFileSync("docs/SPEC.md", n === 1 ? ${bad} : ${good});
+console.log(JSON.stringify({ type: "text", part: { text: "Document écrit.\\nSPEC PRÊTE", messageID: "m" + n } }));
+`, { mode: 0o755 });
+      const r = spawnSync("node", [join(import.meta.dir, "..", "opencode", "harness", "bin", "oc-harness"), "spec", "--auto"], { cwd: root, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+      const calls = readFileSync(join(bin, "calls.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+      expect(calls.length).toBe(2);
+      for (const c of calls) { expect(c[c.indexOf("--agent") + 1]).toBe("harness-spec"); expect(c[c.indexOf("--model") + 1]).toBe("local/m"); }
+      expect(calls[0][calls[0].indexOf("--session") + 1]).toBe(calls[1][calls[1].indexOf("--session") + 1]);
+      expect(calls[0][calls[0].indexOf("--session") + 1]).toStartWith("ses");
+      expect(calls[1].at(-1)).toContain("exigences sans exemple de référence : REQ-2");
+      expect(r.stdout).toContain("format refusé par spec-format : correction demandée au modèle (1/3)");
+      expect(r.stdout).toContain("docs/SPEC.md est au format (2 exigence(s), 2 avec exemple)");
+      expect(readFileSync(join(root, ".harness", "task.md"), "utf8")).toContain("Mode sans humain");
+    } finally { server.kill(); }
+  }, 30000);
+  test("oc-help liste toutes les commandes du kit ; oc-help <nom> affiche le mode d'emploi", () => {
+    const BIN = join(import.meta.dir, "..", "opencode", "harness", "bin");
+    const list = spawnSync("node", [join(BIN, "oc-help")], { encoding: "utf8" }).stdout;
+    for (const t of ["oc-harness", "oc-doctor", "oc-verify", "oc-gate", "oc-memo", "oc-calc", "oc-probe", "oc-live", "oc-help"]) expect(list).toContain(t);
+    expect(spawnSync("node", [join(BIN, "oc-help"), "gate"], { encoding: "utf8" }).stdout).toContain("oc-gate --record");
+    expect(spawnSync("node", [join(BIN, "oc-harness"), "help"], { encoding: "utf8" }).stdout).toContain("oc-harness spec");
+  });
+});

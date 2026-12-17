@@ -28,7 +28,8 @@ le logiciel fait ce qui est demandé, et du code (pas des consignes) décide de 
 ```bash
 cd mon-projet
 oc-harness init                       # détecte la stack, crée .harness/, AGENTS.md, docs/SPEC.md, .opencode/
-$EDITOR docs/SPEC.md                  # le besoin + des exemples de référence (entrée -> résultat attendu)
+oc-harness spec                       # entretien : l'agent harness-spec écrit docs/SPEC.md au format attendu
+$EDITOR docs/SPEC.md                  # relire : le besoin + des exemples de référence (entrée -> résultat attendu)
 git add -A && git commit -m "besoin"
 oc-harness plan                       # étape 1
 oc-harness recette                    # étapes 2 et 3
@@ -91,6 +92,7 @@ Au démarrage, si la porte est déjà rouge, le pilote crée une **tâche de ré
 
 | Agent | Rôle | Peut écrire | Shell | Étapes max |
 |---|---|---|---|---|
+| `harness-spec` | écrit le besoin avec l'humain (`oc-harness spec`) | `docs/` seulement | `oc-calc`, `oc-gate spec*`, lecture | 40 |
 | `harness-build` | réalise une tâche | le code (sauf zones protégées) | liste blanche du projet | 80 |
 | `harness-planner` | rédige le plan | `PLAN.proposition.md` seulement | aucun | 20 |
 | `harness-critic` | relit le plan | `PLAN.critique.md` seulement | aucun | 15 |
@@ -298,12 +300,15 @@ et la corriger, juger si un test correspond à un document.
 | Commande | Effet |
 |---|---|
 | `node install.mjs` / `--uninstall` | installe / retire le kit (sauvegarde automatique, restauration exacte) |
+| `oc-help` / `oc-help oc-gate` | toutes les commandes du kit / mode d'emploi d'une commande |
 | `oc-harness init [--preset node]` | prépare un projet |
+| `oc-harness spec [--from notes.md] [--auto]` | rédige le besoin au format attendu, avec l'agent harness-spec |
 | `oc-harness plan` | planifie (planner, critic) |
 | `oc-harness run [--only T05] [--keep-going]` | construit |
 | `oc-harness recette [--rounds 2]` | construit puis recette |
 | `oc-harness status` / `card T05` / `config` | avancement / carte d'une tâche / configuration fusionnée |
-| `oc-verify [quick]` | porte de qualité |
+| `oc-verify [quick\|ci]` | porte de qualité (les gates) ; `oc-gate list` les détaille |
+| `oc-doctor [--smoke]` | diagnostic : outils, gates, modèles par rôle |
 | `oc-memo add lecon "…"`, `search "…"`, `list` | mémoire (`--global` pour la machine) |
 | `oc-probe URL --grep … --absent …` / `oc-probe run -- cmd` | sonde boîte noire HTTP / CLI |
 | `oc-calc 'a = 1; a * 2'` | calculatrice sûre |

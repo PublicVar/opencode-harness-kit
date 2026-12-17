@@ -75,7 +75,7 @@ const SECRET_PATTERNS: RegExp[] = [
 const MASK_MARKER = /HARNESS-MASQUÉ|\[observation ancienne masquée/;
 const PARALYSIS: Record<string, { warn: number; block: number }> = {
   "harness-build": { warn: 25, block: 40 }, "harness-recette": { warn: 15, block: 25 }, "harness-oracle": { warn: 12, block: 20 },
-  "harness-planner": { warn: 15, block: 25 }, "harness-critic": { warn: 12, block: 20 },
+  "harness-planner": { warn: 15, block: 25 }, "harness-critic": { warn: 12, block: 20 }, "harness-spec": { warn: 15, block: 25 },
 };
 const READ_TOOLS = new Set(["read", "grep", "glob"]);
 const WRITE_TOOLS = new Set(["write", "edit", "patch", "apply_patch", "multiedit"]);

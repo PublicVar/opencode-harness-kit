@@ -1,0 +1,33 @@
+#!/usr/bin/env node
+// oc-help (harness-kit) — liste les commandes du kit, ou affiche le mode d'emploi de l'une d'elles.
+//   oc-help                 une ligne par commande
+//   oc-help <commande>      son mode d'emploi complet (ex. oc-help oc-gate, ou oc-help gate)
+// Source unique : l'en-tête de chaque outil (les lignes « // » du début du fichier).
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const BIN = dirname(fileURLToPath(import.meta.url));
+const header = (name) => {
+  const lines = readFileSync(join(BIN, name), "utf8").split("\n").slice(1);
+  const out = [];
+  for (const l of lines) { if (!l.startsWith("//")) break; out.push(l.replace(/^\/\/ ?/, "")); }
+  return out;
+};
+const tools = readdirSync(BIN).filter((f) => /^oc-[\w-]+$/.test(f)).sort();
+const want = process.argv[2];
+
+if (want) {
+  const name = want.startsWith("oc-") ? want : `oc-${want}`;
+  if (!tools.includes(name)) { console.error(`commande inconnue : ${want} (oc-help pour la liste)`); process.exit(2); }
+  console.log(header(name).join("\n").replace(/\n+$/, ""));
+  process.exit(0);
+}
+const ORDER = ["oc-harness", "oc-doctor", "oc-verify", "oc-gate", "oc-memo", "oc-calc", "oc-probe", "oc-live", "oc-help"];
+tools.sort((a, b) => (ORDER.indexOf(a) + 1 || 99) - (ORDER.indexOf(b) + 1 || 99));
+const width = Math.max(...tools.map((t) => t.length));
+for (const t of tools) {
+  const first = header(t)[0] ?? "";
+  console.log(`${t.padEnd(width)}  ${first.replace(/^[\w-]+ \([^)]*\) — /, "")}`);
+}
+console.log(`\nDétail : oc-help <commande>. Sous-commandes du pilote : oc-harness help.`);

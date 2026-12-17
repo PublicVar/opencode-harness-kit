@@ -15,7 +15,7 @@ import { rx } from "./config.mjs";
 
 export const LEVELS = ["edit", "quick", "full", "ci"];
 export const REPORTS = ["exit", "empty", "junit", "checkstyle", "sarif", "coverage"];
-export const BUILTINS = ["hygiene", "diff", "test-integrity", "spec-clarity", "spec-coverage"];
+export const BUILTINS = ["hygiene", "diff", "test-integrity", "spec-format", "spec-clarity", "spec-coverage"];
 const SKIP_DIRS = /^(vendor|node_modules|\.venv|venv|var|dist|build|__pycache__|\.git|coverage)$/;
 
 /** Type d'une gate : la partie avant « : » (test:e2e -> test). Sert aux profils. */
@@ -326,6 +326,48 @@ function specDocs(cfg, root) {
   });
 }
 
+/** Le document de besoin suit le format attendu : sections, exigences REQ-… uniques et vérifiables, un exemple chacune. */
+export function gateSpecFormat(cfg, root) {
+  const f = cfg.docs?.spec;
+  if (!f || !existsSync(join(root, f))) return { ok: false, detail: `document de besoin absent : ${f ?? "docs.spec"} (oc-harness spec aide à l'écrire)` };
+  const t = readFileSync(join(root, f), "utf8").replace(/<!--[\s\S]*?-->/g, (c) => c.replace(/[^\n]/g, " "));
+  const L = t.split("\n");
+  const p = [];
+  const norm = (s) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+  const heads = L.map((l, i) => [l.match(/^##\s+(.+?)\s*$/)?.[1], i]).filter(([h]) => h);
+  const sectionOf = (name) => { const i = heads.findIndex(([h]) => norm(h).startsWith(norm(name))); return i < 0 ? null : [heads[i][1], heads[i + 1]?.[1] ?? L.length]; };
+  for (const s of cfg.spec?.sections ?? []) if (!sectionOf(s)) p.push(`section manquante : « ## ${s} »`);
+  L.forEach((l, i) => { if (/<[^<>\n]{2,}>/.test(l) && !/`[^`]*<[^`]*`/.test(l)) p.push(`${f}:${i + 1} : gabarit non rempli (${l.trim().slice(0, 80)})`); });
+  const idRe = rx(cfg.spec?.idPattern ?? "$^");
+  const reqSec = sectionOf("Exigences");
+  const reqs = new Map();
+  if (reqSec) for (let i = reqSec[0] + 1; i < reqSec[1]; i++) {
+    const m = L[i].match(/^\s*[-*]\s+(\S+)\s*:?\s*(.*)$/);
+    if (!m) continue;
+    const id = m[1].replace(/[:*`]/g, "");
+    if (!idRe.test(id)) { p.push(`${f}:${i + 1} : exigence sans identifiant (attendu « - REQ-1 … »)`); continue; }
+    if (reqs.has(id)) p.push(`${f}:${i + 1} : identifiant en double ${id}`);
+    reqs.set(id, i + 1);
+    if (m[2].trim().length < 10) p.push(`${f}:${i + 1} : ${id} trop vague (dis l'entrée, l'action et le résultat attendu)`);
+    for (const v of (cfg.spec?.vague ?? []).map((s) => rx(s, "i"))) { const w = m[2].match(v); if (w) { p.push(`${f}:${i + 1} : ${id} formulation vague « ${w[0]} » : donne un critère vérifiable (valeur, seuil, message exact)`); break; } }
+  }
+  if (reqSec && !reqs.size) p.push("aucune exigence « - REQ-1 … » dans la section Exigences");
+  const exSec = sectionOf("Exemples");
+  const withEx = new Set();
+  if (exSec) for (let i = exSec[0] + 1; i < exSec[1]; i++) {
+    const cells = L[i].trim().startsWith("|") ? L[i].split("|").slice(1, -1).map((c) => c.trim()) : null;
+    if (!cells || /^:?-+:?$/.test(cells[0]) || !cells[0] || norm(cells[0]) === "exigence") continue;
+    const id = cells[0].match(idRe)?.[0];
+    if (!id) { p.push(`${f}:${i + 1} : exemple sans exigence (1re colonne : REQ-…)`); continue; }
+    if (!reqs.has(id)) p.push(`${f}:${i + 1} : exemple pour ${id}, absente des exigences`);
+    if (cells.slice(1).some((c) => !c)) p.push(`${f}:${i + 1} : exemple incomplet (entrée et résultat attendu)`);
+    withEx.add(id);
+  }
+  const noEx = [...reqs.keys()].filter((id) => !withEx.has(id));
+  if (noEx.length) p.push(`exigences sans exemple de référence : ${noEx.join(", ")} (une ligne du tableau chacune : entrée, résultat attendu exact)`);
+  return { ok: !p.length, summary: `${reqs.size} exigence(s), ${withEx.size} avec exemple`, detail: p.slice(0, 25).join("\n") };
+}
+
 export function gateSpecClarity(cfg, root) {
   const docs = specDocs(cfg, root);
   if (!docs.length) return { ok: true, summary: `pas de document de besoin (${cfg.docs?.spec ?? "docs.spec"})` };
@@ -354,7 +396,7 @@ export function gateSpecCoverage(cfg, root) {
   return { ok: !p.length, summary: `${ids.size - uncovered.length}/${ids.size} exigences couvertes`, detail: p.join("\n") };
 }
 
-const BUILTIN_RUN = { hygiene: gateHygiene, diff: gateDiff, "test-integrity": gateTestIntegrity, "spec-clarity": gateSpecClarity, "spec-coverage": gateSpecCoverage };
+const BUILTIN_RUN = { hygiene: gateHygiene, diff: gateDiff, "test-integrity": gateTestIntegrity, "spec-format": gateSpecFormat, "spec-clarity": gateSpecClarity, "spec-coverage": gateSpecCoverage };
 
 // ------------------------------------------------------------------ exécution
 /**
