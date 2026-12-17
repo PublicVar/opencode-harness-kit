@@ -10,6 +10,8 @@
 //   - règles de la stack (paquets autorisés, commandes interdites, chemins protégés) depuis la config
 //   - verrou des tests committés (déverrouillage : registre du pilote seulement)
 //   - anti-paralysie des agents harness-* (lectures sans écriture)
+//   - contrôle à l'édition : les gates de niveau « edit » (syntaxe…) tournent sur le fichier écrit ;
+//     en cas d'échec, l'erreur est ajoutée au résultat de l'outil (correction immédiate, pas en fin de tâche)
 // Tout refus est motivé (le message revient au modèle) et journalisé dans .harness/logs/audit.jsonl
 // (ou ~/.config/opencode/harness/logs/ hors projet harness).
 
@@ -18,6 +20,8 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } fro
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 // @ts-ignore — module ESM partagé avec les outils Node
 import { KIT_HOME, loadConfig, rx } from "../harness/lib/config.mjs";
+// @ts-ignore — module ESM partagé avec les outils Node
+import { formatResults, resolveGates, runGates } from "../harness/lib/gates.mjs";
 
 type Verdict = { ok: true } | { ok: false; why: string };
 const OK: Verdict = { ok: true };
@@ -32,6 +36,7 @@ const BASE_PROTECT: Array<[RegExp, string]> = [
   [/(^|\/)\.git\//, "dépôt git"],
   [/^\.harness\/(task\.md|logs\/|runs\/|unlocked\.json|harness\.json|planner-format\.md)/, "fichiers du pilote harness"],
   [/^\.harness\/memory\//, "la mémoire s'écrit uniquement via oc-memo add (validation, dédoublonnage)"],
+  [/^\.harness\/(metrics|out)\//, "mesures des gates (référence des compteurs de tests) : tenues par oc-gate et le pilote"],
   [/(^|\/)(vendor|node_modules|\.venv|venv|__pycache__)\//, "dossier de dépendances généré"],
   [/(^|\/)(composer\.lock|package-lock\.json|yarn\.lock|pnpm-lock\.yaml|poetry\.lock|uv\.lock|Cargo\.lock|symfony\.lock)$/, "fichier de verrouillage : passe par le gestionnaire de paquets"],
 ];
@@ -57,6 +62,7 @@ const BASE_SHELL_DENY: Array<[RegExp, string]> = [
   [/^(vim|vi|nano|emacs|less|more|top|htop|watch)\b/, "programme interactif : il bloquerait la session"],
 ];
 const HARNESS_SHELL_DENY: Array<[RegExp, string]> = [
+  [/^oc-gate\b.*--record\b/, "la référence des compteurs de tests est figée par le pilote (ou l'humain), jamais par un agent"],
   [/^git\s+(checkout|restore|switch|stash|branch|tag|merge|cherry-pick|revert|am|apply|commit)\b/, "historique git réservé au pilote oc-harness (il committe après vérification et sait annuler un essai)"],
 ];
 const ENV_KEEP = new Set(["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TZ", "PWD", "TMPDIR",
@@ -90,6 +96,8 @@ export default {
     const hosts = (cfg.network?.allowHosts ?? []).map((h: string) => h.replace(/\./g, "\\.")).join("|") || "localhost";
     const NET_ALLOWED = new RegExp(`^(curl|wget)\\b.*\\bhttps?:\\/\\/(${hosts})(:\\d+)?(\\/|\\s|$|["'])`);
     const testPrefixes: string[] = cfg.paths.tests ?? [];
+    const EDIT_GATES = cfg.enabled ? resolveGates(cfg).filter((g: any) => g.level === "edit" && !g.off) : [];
+    const pendingWrites = new Map<string, string[]>();
 
     const audit = (entry: Record<string, unknown>) => {
       try { appendFileSync(join(LOG_DIR, "audit.jsonl"), JSON.stringify({ ts: new Date().toISOString(), root: cfg.enabled ? undefined : ROOT, ...entry }) + "\n"); } catch {}
@@ -212,6 +220,7 @@ export default {
       const tool = String(e?.tool ?? "").toLowerCase();
       const v = evaluate(tool, e?.input);
       if (!v.ok) { audit({ layer: "before", session: e.sessionID, agent: e.agent, tool, input: brief(e.input), decision: "deny", why: v.why }); throw new Error(v.why); }
+      if (EDIT_GATES.length && WRITE_TOOLS.has(tool)) pendingWrites.set(e.sessionID, toolPaths(tool, e?.input).filter(([, m]) => m === "write").map(([p]) => rel(p)).filter((r): r is string => !!r));
       const lim = PARALYSIS[e.agent];
       if (lim) {
         if (WRITE_TOOLS.has(tool)) readStreak.set(e.sessionID, 0);
@@ -266,6 +275,17 @@ export default {
         }
         const lim = PARALYSIS[e.agent];
         if (lim && (readStreak.get(e.sessionID) ?? 0) === lim.warn) content.push({ type: "text", text: `\n[harness] ${lim.warn} lectures sans écriture. Tu en sais assez : écris maintenant ton livrable (outil write), puis vérifie. Au-delà de ${lim.block}, la lecture sera bloquée.` });
+        const written = WRITE_TOOLS.has(String(e.tool ?? "").toLowerCase()) ? pendingWrites.get(e.sessionID) ?? [] : [];
+        pendingWrites.delete(e.sessionID);
+        const files = written.filter((f) => existsSync(join(ROOT, f)));
+        if (EDIT_GATES.length && files.length) {
+          const res = runGates(cfg, ROOT, { level: "edit", files });
+          const failed = res.results.filter((r: any) => r.status === "fail");
+          if (failed.length) {
+            content.push({ type: "text", text: `\n[harness] contrôle à l'édition de ${files.join(", ")} : ROUGE. Corrige maintenant, avant toute autre chose :\n${formatResults(failed, { max: 15 })}` });
+            audit({ layer: "edit-gate", session: e.sessionID, files, failed: failed.map((r: any) => r.name) });
+          }
+        }
         if (n >= 3) content.push({ type: "text", text: `\n[harness] ${n} échecs consécutifs. Arrête de réessayer la même chose : lis la PREMIÈRE erreur, ouvre le fichier et la ligne citée, vérifie la documentation, puis corrige une seule cause.` });
         if (redacted) audit({ layer: "after", session: e.sessionID, tool: e.tool, redacted: true });
         e.result = { ...e.result, content };

@@ -1,0 +1,47 @@
+#!/usr/bin/env node
+// oc-gate (harness-kit) — exécute les portes de qualité génériques (« gates ») du projet.
+//   oc-gate list                          gates résolues (preset + projet), niveau, rapport, état
+//   oc-gate <nom|type>...                 lance ces gates (ex. oc-gate test types ; oc-gate lint couvre lint:*)
+//   oc-gate --level edit|quick|full|ci    lance les gates jusqu'à ce niveau (oc-verify = --level full)
+//   oc-gate ... --files a.php,b.php       fichiers visés (gates scope file/diff) ; défaut : fichiers modifiés
+//   oc-gate --record                      fige la référence des compteurs de tests (gate test-integrity)
+//   --verbose : affiche aussi les gates sautées ; --json : résultat brut
+// Sortie : une ligne par gate, détail seulement en échec. Code 0 = vert.
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+const LIB = join(dirname(fileURLToPath(import.meta.url)), "..", "lib");
+const { loadConfig, projectRoot } = await import(join(LIB, "config.mjs"));
+const { resolveGates, runGates, recordBaseline, formatResults, LEVELS } = await import(join(LIB, "gates.mjs"));
+
+const argv = process.argv.slice(2);
+const opt = (n) => { const i = argv.indexOf(n); return i >= 0 ? argv[i + 1] : undefined; };
+const flag = (n) => argv.includes(n);
+const ROOT = projectRoot();
+const cfg = loadConfig(ROOT);
+
+if (argv[0] === "list") {
+  for (const g of resolveGates(cfg)) {
+    const what = g.off ? `désactivée : ${g.off}` : g.builtin ? "intégrée" : g.cmd;
+    console.log(`${g.name.padEnd(16)} ${g.level.padEnd(5)} ${(g.builtin ? "-" : g.report).padEnd(10)} ${g.if ? `[si ${g.if}] ` : ""}${what}`);
+  }
+  process.exit(0);
+}
+if (flag("--record")) {
+  const ok = recordBaseline(ROOT);
+  console.log(ok ? "référence des tests enregistrée (.harness/metrics/baseline.json)" : "rien à enregistrer : la dernière vérification n'est pas verte ou n'a pas de rapport JUnit");
+  process.exit(ok ? 0 : 1);
+}
+const level = opt("--level");
+if (level && !LEVELS.includes(level)) { console.error(`niveau inconnu : ${level} (${LEVELS.join(", ")})`); process.exit(2); }
+const valued = new Set(["--level", "--files"]);
+const names = argv.filter((a, i) => !a.startsWith("--") && !valued.has(argv[i - 1]));
+if (!level && !names.length) { console.error("usage : oc-gate list | <nom>... | --level edit|quick|full|ci [--files a,b] | --record"); process.exit(2); }
+const files = opt("--files")?.split(",").map((f) => f.trim()).filter(Boolean);
+const res = runGates(cfg, ROOT, { level, names: names.length ? names : undefined, files });
+if (flag("--json")) console.log(JSON.stringify(res, null, 1));
+else {
+  const text = formatResults(res.results, { verbose: flag("--verbose") });
+  if (text) console.log(text);
+  console.log(res.ok ? `VERT${level && level !== "full" ? ` (${level})` : ""}` : `ROUGE : ${res.results.filter((r) => r.status === "fail").length} gate(s) en échec`);
+}
+process.exit(res.ok ? 0 : 1);

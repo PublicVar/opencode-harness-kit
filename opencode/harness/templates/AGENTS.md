@@ -9,7 +9,8 @@
 - <stack, versions, conventions d'architecture et de style à compléter>
 
 ## Outils
-- Vérifier : la commande indiquée dans « Définition de fini » de la carte de tâche (vérification rapide pendant l'écriture, complète avant le rapport).
+- Vérifier : la commande indiquée dans « Définition de fini » de la carte de tâche (vérification rapide pendant l'écriture, complète avant le rapport). Une seule gate : `oc-gate <nom>` (ex. `oc-gate test`) ; la liste : `oc-gate list`.
+- Après chaque écriture, le harness vérifie le fichier (syntaxe…) : une ligne « contrôle à l'édition … ROUGE » se corrige tout de suite.
 - Mémoire : `oc-memo search "<mots>"` avant d'attaquer un problème connu ; `oc-memo add lecon "<symptôme> -> <correctif>"` après en avoir résolu un.
 
 ## Budget de contexte
@@ -19,5 +20,6 @@
 
 ## Interdits (le harness les bloque de toute façon)
 - Modifier `.opencode/`, `AGENTS.md`, `PLAN.md`, `.harness/` (la mémoire passe par `oc-memo`).
+- Sauter, désactiver ou affaiblir un test, ou masquer une erreur d'analyse (`@phpstan-ignore`, `eslint-disable`, `# type: ignore`…) : la gate `diff` le refuse. Corrige la cause.
 - Modifier un test déjà committé : il est verrouillé. S'il échoue, corrige le code. S'il contredit la documentation, écris dans ton rapport « BLOQUÉ : test X contredit docs, valeur juste Y » : l'oracle arbitrera.
 - Commandes git d'écriture, réseau sortant, `sudo`, `rm -r`, paquets hors liste blanche.

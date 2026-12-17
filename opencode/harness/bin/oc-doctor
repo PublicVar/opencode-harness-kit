@@ -1,0 +1,118 @@
+#!/usr/bin/env node
+// oc-doctor (harness-kit) — diagnostic avant de lancer le pilote, dans un projet harness.
+//   oc-doctor                 outils, config, gates exigées par le profil, modèles par rôle, versions
+//   oc-doctor --smoke         en plus : chaque modèle retenu doit appeler un outil (oc-calc) et rendre le bon résultat
+//   oc-doctor --model P/M     diagnostique ce modèle pour tous les rôles (comme oc-harness --model)
+// Sortie : OK / WARN / FAIL / -- (information). Code 1 si au moins un FAIL.
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+const LIB = join(dirname(fileURLToPath(import.meta.url)), "..", "lib");
+const { KIT_HOME, loadConfig, projectRoot } = await import(join(LIB, "config.mjs"));
+const { resolveGates, kindOf } = await import(join(LIB, "gates.mjs"));
+const { describeModel, knownModels, modelProblems, opencodeInfo, providerKey, resolveModels } = await import(join(LIB, "models.mjs"));
+
+const argv = process.argv.slice(2);
+const opt = (n) => { const i = argv.indexOf(n); return i >= 0 ? argv[i + 1] : undefined; };
+const ROOT = projectRoot();
+const cfg = loadConfig(ROOT);
+let fails = 0;
+const out = (tag, msg) => { if (tag === "FAIL") fails++; console.log(`${tag.padEnd(4)} ${msg}`); };
+const section = (t) => console.log(`\n[${t}]`);
+const has = (c) => spawnSync("bash", ["-c", `command -v ${c}`], { encoding: "utf8" }).status === 0;
+
+section("outils");
+for (const t of ["opencode", "git", "node", "curl"]) has(t) ? out("OK", t) : out("FAIL", `${t} introuvable dans le PATH`);
+for (const t of ["oc-harness", "oc-verify", "oc-gate", "oc-memo", "oc-calc", "oc-probe"]) if (!has(t)) out("FAIL", `${t} introuvable : relance l'installeur du kit (liens dans ~/.local/bin)`);
+
+section("projet");
+if (!cfg.enabled) { out("FAIL", `pas de projet harness ici (${ROOT}) : lance « oc-harness init »`); process.exit(1); }
+existsSync(join(KIT_HOME, "presets", `${cfg.preset}.json`)) ? out("OK", `preset ${cfg.preset}`) : out("FAIL", `preset inconnu : ${cfg.preset}`);
+existsSync(join(ROOT, cfg.docs.spec)) ? out("OK", `besoin : ${cfg.docs.spec}`) : out("WARN", `besoin absent : ${cfg.docs.spec}`);
+if (spawnSync("git", ["rev-parse", "HEAD"], { cwd: ROOT }).status !== 0) out("WARN", "aucun commit : le pilote compare chaque essai à HEAD (committe un état initial)");
+
+section(`gates (profil ${cfg.profile})`);
+if (!/^oc-verify\b/.test(cfg.verify?.full ?? "")) out("--", `vérification de fin de tâche : « ${cfg.verify.full} » (commande du projet) ; les gates servent au contrôle à l'édition et à oc-gate. Pour les utiliser en fin de tâche : verify.full = "oc-verify".`);
+const gates = resolveGates(cfg);
+const required = cfg.profiles?.[cfg.profile];
+if (!required) out("FAIL", `profil inconnu : ${cfg.profile} (${Object.keys(cfg.profiles ?? {}).join(", ")})`);
+const KEYWORDS = /^(for|if|while|until|case|\[|\[\[|test|true|false|cd|export|[A-Z_][A-Z0-9_]*=\S*)$/;
+for (const kind of required ?? []) {
+  const mine = gates.filter((g) => kindOf(g.name) === kind);
+  const on = mine.filter((g) => !g.off);
+  if (!mine.length) { out("FAIL", `${kind} : aucune gate. Définis gates.${kind} dans .harness/harness.json, ou { "off": "raison" }`); continue; }
+  if (!on.length) { out("--", `${kind} : désactivée (${mine.map((g) => g.off).join(" ; ")})`); continue; }
+  for (const g of on) {
+    if (g.builtin) { out("OK", `${g.name} (intégrée, niveau ${g.level})`); continue; }
+    if (g.if && !existsSync(join(ROOT, g.if))) { out("WARN", `${g.name} : ne tournera pas tant que ${g.if} est absent (outil non installé ?)`); continue; }
+    // Commande composée (boucle, condition) : on ne devine pas l'exécutable.
+    const first = /^((for|if|while|until|case)\s|[{(])/.test(g.cmd.trim()) ? null : g.cmd.trim().split(/\s+/).find((w) => !KEYWORDS.test(w));
+    const resolvable = !first || first.includes("{") || existsSync(join(ROOT, g.in ?? ".", first)) || has(first);
+    if (!resolvable) out("WARN", `${g.name} : commande « ${first} » introuvable`);
+    else out("OK", `${g.name} (${g.report}, niveau ${g.level}${g.scope !== "project" ? `, ${g.scope}` : ""})`);
+  }
+}
+const extra = gates.filter((g) => !g.off && !(required ?? []).includes(kindOf(g.name)));
+if (extra.length) out("--", `autres gates actives : ${extra.map((g) => g.name).join(", ")}`);
+const test = gates.find((g) => kindOf(g.name) === "test" && !g.off);
+if (test && test.report !== "junit") out("WARN", `la gate ${test.name} ne produit pas de rapport JUnit : test-integrity (compteurs anti-triche) ne mesure rien`);
+if (!gates.some((g) => g.level === "edit" && !g.off)) out("WARN", "aucune gate de niveau edit : les erreurs de syntaxe ne seront vues qu'en fin de tâche");
+
+section("modèles");
+const info = opencodeInfo(ROOT);
+const known = knownModels(ROOT);
+const models = resolveModels(cfg, opt("--model") ?? process.env.HARNESS_MODEL);
+if (!info) out("FAIL", "configuration opencode illisible (opencode debug config)");
+else {
+  for (const [role, spec] of Object.entries(models)) {
+    const d = describeModel(spec, info, known);
+    out(d.local || cfg.models?.localOnly === false ? "OK" : "FAIL", `${role.padEnd(8)} ${d.effective ?? "?"}${spec ? "" : " (défaut opencode)"} — ${d.local ? "local" : "DISTANT"}${d.baseURL ? ` ${d.baseURL}` : ""}${d.known === false ? " — INCONNU d'opencode" : ""}`);
+  }
+  for (const p of modelProblems(cfg, models, info, known)) if (!/n'est pas un modèle local/.test(p)) out("FAIL", p);
+  const servers = new Map();
+  for (const s of Object.values(models)) { const d = describeModel(s, info, known); if (d.baseURL) servers.set(d.baseURL.replace(/\/+$/, ""), d.provider); }
+  for (const [base, provider] of servers) {
+    const code = spawnSync("curl", ["-s", "-m", "10", "-o", "/dev/null", "-w", "%{http_code}", `${base}/models`], { encoding: "utf8" }).stdout.trim();
+    if (!code || code === "000") { out("FAIL", `serveur injoignable : ${base}`); continue; }
+    out("OK", `serveur joignable : ${base} (HTTP ${code})`);
+    // llama.cpp expose /props : contexte et gabarit de discussion (un gabarit absent casse les appels d'outils).
+    let key = providerKey(info, provider);
+    const env = typeof key === "string" && key.match(/^\{env:(\w+)\}$/); if (env) key = process.env[env[1]];
+    const props = spawnSync("curl", ["-s", "-m", "10", ...(key ? ["-H", `Authorization: Bearer ${key}`] : []), base.replace(/\/v1$/, "") + "/props"], { encoding: "utf8" }).stdout;
+    try {
+      const p = JSON.parse(props);
+      const nctx = p.default_generation_settings?.n_ctx ?? p.n_ctx;
+      if (nctx) out("--", `${base} : contexte serveur ${nctx} tokens${p.model_path ? `, ${p.model_path.split("/").pop()}` : ""}`);
+      if (typeof p.chat_template === "string" && !p.chat_template.trim()) out("WARN", `${base} : aucun gabarit de discussion (lance llama-server avec --jinja) : appels d'outils peu fiables`);
+    } catch {}
+  }
+}
+
+section("versions");
+if (info?.update === "auto" || info?.update === true) out("WARN", "opencode se met à jour seul (« update » : auto) : un run n'est pas reproductible ; mets « update » à false et change de version à la main");
+else if (info) out("OK", "opencode : mise à jour automatique désactivée");
+
+if (argv.includes("--smoke") && info) {
+  section("essai réel (appel d'outil)");
+  const seen = new Set();
+  for (const spec of Object.values(models)) {
+    const d = describeModel(spec, info, known);
+    if (!d.effective || seen.has(d.effective)) continue;
+    seen.add(d.effective);
+    if (!d.local && cfg.models?.localOnly !== false) { out("--", `${d.effective} : non essayé (modèle distant, localOnly)`); continue; }
+    const t0 = Date.now();
+    const r = spawnSync("opencode", ["run", "--standalone", "--agent", cfg.agents?.oracle ?? "harness-oracle", "--model", d.effective, "--format", "json", "--title", "oc-doctor smoke",
+      "Lance exactement la commande shell : oc-calc '6 * 7' . Puis réponds uniquement par le nombre obtenu."], { cwd: ROOT, encoding: "utf8", timeout: 300e3, maxBuffer: 64 << 20 });
+    const secs = Math.round((Date.now() - t0) / 1000);
+    const text = r.stdout ?? "";
+    const called = /oc-calc/.test(text) && /"(tool|type)"\s*:\s*"(shell|bash|tool[-_]?\w*)"/.test(text);
+    let last = ""; for (const l of text.split("\n")) { try { const ev = JSON.parse(l); const t = ev?.text ?? ev?.part?.text; if (typeof t === "string" && t.trim()) last = t; } catch {} }
+    if (r.error?.code === "ETIMEDOUT") out("FAIL", `${d.effective} : aucune réponse en 5 min`);
+    else if (called && /\b42\b/.test(last)) out("OK", `${d.effective} : appel d'outil et réponse justes (${secs}s)`);
+    else out("FAIL", `${d.effective} : ${called ? "outil appelé mais réponse fausse" : "aucun appel d'outil"} (${secs}s) — réponse : ${last.replace(/\s+/g, " ").slice(0, 120) || "(vide)"}`);
+  }
+}
+
+console.log(fails ? `\n${fails} problème(s) bloquant(s)` : "\nprêt");
+process.exit(fails ? 1 : 0);

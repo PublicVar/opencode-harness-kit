@@ -1,6 +1,7 @@
 // Fragment inséré par l'installeur du harness-kit dans ~/.config/opencode/opencode.jsonc.
 // Deux blocs : AGENTS (ajoutés dans "agents") et PERMISSIONS (ajoutées en FIN de "permissions" pour primer).
-// Pas de modèle imposé : les agents utilisent le modèle par défaut de la machine.
+// Pas de modèle imposé : les agents utilisent le modèle par défaut de la machine, ou celui que le pilote
+// passe par rôle (« models » de .harness/harness.json, option --model d'oc-harness).
 //@@AGENTS
     "harness-build": {
       "mode": "primary",
@@ -84,6 +85,8 @@
 //@@PERMISSIONS
     { "action": "shell", "resource": "oc-memo *", "effect": "allow" },
     { "action": "shell", "resource": "oc-verify*", "effect": "allow" },
+    { "action": "shell", "resource": "oc-gate *", "effect": "allow" },
+    { "action": "shell", "resource": "oc-gate --record*", "effect": "deny" },
     { "action": "shell", "resource": "oc-calc *", "effect": "allow" },
     { "action": "shell", "resource": "oc-probe *", "effect": "allow" },
     { "action": "shell", "resource": "oc-live *", "effect": "allow" },

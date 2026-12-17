@@ -24,7 +24,10 @@ Méthode de découpage (pour un petit modèle, une tâche = une session courte e
 - Tests d'abord pour le métier : une tâche écrit le test (les exemples de référence de la documentation
   en font partie), la tâche suivante écrit le code qui le fait passer. Un test committé est VERROUILLÉ :
   le code devra s'y conformer. Un test écrit avant son code échoue : sa tâche a donc pour `verif:` la
-  vérification rapide (`verify.quick`), et la tâche d'implémentation a pour `verif:` ce test.
+  vérification rapide (la commande de `verify.quick`, par défaut `oc-verify quick`), et la tâche
+  d'implémentation a pour `verif:` ce test.
+- Si le besoin numérote ses exigences (REQ-1…), cite dans la tâche les identifiants qu'elle couvre : le test
+  qui prouve une exigence doit citer son identifiant.
 - Nommer explicitement classes, fonctions et chemins : la tâche suivante ne voit pas la conversation de la
   précédente, seulement le code et le plan. Respecter les conventions de nommage du framework.
 - Dernières tâches : interface, tests fonctionnels, finitions (accessibilité, messages, mentions).

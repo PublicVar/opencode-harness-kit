@@ -16,9 +16,55 @@ export const KIT_HOME = process.env.HARNESS_KIT_HOME ?? join(homedir(), ".config
 
 export const DEFAULTS = {
   preset: "generic",
-  // Porte de qualité : commandes du projet. oc-verify lit « checks » s'il n'y a pas de commande dédiée.
+  // Porte de qualité : commandes du projet. oc-verify exécute les « gates » (et les « checks » hérités).
   verify: { full: "oc-verify", quick: "oc-verify quick" },
-  checks: [],
+  checks: [],                           // ancien format, toujours lu : { name, cmd, quick, if, okIfEmpty } -> gate « exit »
+  // Gates : emplacements nommés, au contrat fixe. Le nom avant « : » donne le type (test, test:e2e -> test).
+  //   { cmd, report: exit|empty|junit|checkstyle|sarif|coverage, file, level: edit|quick|full|ci,
+  //     scope: project|diff|file, match, if, in, timeoutSec, min, off: "raison" }
+  // Les presets remplissent les gates de leur stack ; le projet les surcharge ; « off » les désactive en le disant.
+  gates: {
+    hygiene: { builtin: true, level: "quick" },
+    diff: { builtin: true, level: "quick" },
+    "test-integrity": { builtin: true, level: "full" },
+    "spec-clarity": { builtin: true, level: "ci" },
+    "spec-coverage": { builtin: true, level: "ci" },
+  },
+  // Gates exigées selon le profil : oc-doctor signale celles qui ne sont ni définies ni désactivées avec raison.
+  profile: "standard",
+  profiles: {
+    minimal: ["test", "hygiene"],
+    standard: ["syntax", "lint", "types", "test", "hygiene", "diff", "test-integrity"],
+    strict: ["syntax", "lint", "types", "arch", "test", "coverage", "mutation", "deps", "security", "hygiene", "diff", "test-integrity", "spec-clarity", "spec-coverage"],
+  },
+  // Gate intégrée « diff » : ce que l'essai a changé depuis HEAD (anti-triche, taille, fichiers de notation).
+  diff: {
+    maxLines: 800,                      // lignes ajoutées + retirées (hors verrous de paquets) ; 0 = pas de limite
+    strictScope: false,                 // true : tout fichier hors de la tâche (HARNESS_TASK_FILES) et hors tests est refusé
+    ignore: ["(^|/)[^/]*\\.lock$", "(^|/)package-lock\\.json$", "(^|/)pnpm-lock\\.yaml$"],
+    // Fichiers qui notent l'agent : modifiables seulement s'ils sont livrables de la tâche.
+    grading: ["(^|/)phpunit\\.xml(\\.dist)?$", "(^|/)phpstan[\\w.-]*\\.neon(\\.dist)?$", "(^|/)psalm\\.xml$", "(^|/)infection\\.json5?$",
+      "(^|/)deptrac\\.ya?ml$", "(^|/)(vitest|jest|playwright|stryker)\\.config\\.[cm]?[jt]s$", "(^|/)\\.eslintrc[\\w.]*$", "(^|/)eslint\\.config\\.[cm]?js$",
+      "(^|/)pytest\\.ini$", "(^|/)mypy\\.ini$", "(^|/)ruff\\.toml$"],
+    // Lignes ajoutées interdites. in : tests | src | all.
+    forbid: [
+      { re: "\\b(markTestSkipped|markTestIncomplete)\\s*\\(", in: "tests", why: "test désactivé ou sauté" },
+      { re: "\\b(it|test|describe)\\.(skip|only|todo)\\s*\\(|\\bx(it|describe|test)\\s*\\(|\\bf(it|describe)\\s*\\(", in: "tests", why: "test sauté ou focalisé (les autres ne tournent plus)" },
+      { re: "@pytest\\.mark\\.(skip|xfail)|\\bpytest\\.skip\\s*\\(|@unittest\\.skip", in: "tests", why: "test sauté" },
+      { re: "assert(True|That)?\\s*\\(\\s*true\\s*\\)|expect\\(\\s*true\\s*\\)\\.toBe\\(\\s*true\\s*\\)|^\\s*assert\\s+True\\b", in: "tests", why: "assertion toujours vraie" },
+      { re: "@phpstan-ignore|@psalm-suppress|eslint-disable|@ts-(ignore|nocheck|expect-error)|#\\s*type:\\s*ignore|#\\s*noqa|pragma:\\s*no\\s*cover|@codeCoverageIgnore|istanbul ignore|c8 ignore", in: "all", why: "contournement d'un contrôle (corrige la cause au lieu de masquer l'erreur)" },
+      { re: "PHPUNIT_COMPOSER_INSTALL|__PHPUNIT_|process\\.env\\.(VITEST|JEST_WORKER_ID)|PYTEST_CURRENT_TEST|[\"']pytest[\"']\\s+in\\s+sys\\.modules", in: "src", why: "le code détecte l'exécution des tests (triche probable)" },
+    ],
+  },
+  // Gates intégrées « spec-clarity » (points à préciser) et « spec-coverage » (exigences REQ-… citées par un test).
+  spec: {
+    unresolved: ["\\[NEEDS CLARIFICATION", "\\[(À|A) PRÉCISER", "\\bTBD\\b", "\\?\\?\\?"],
+    idPattern: "\\bREQ-[A-Za-z0-9_-]*[A-Za-z0-9]",
+  },
+  // Modèles par rôle (format opencode « fournisseur/modèle ») : null = modèle par défaut d'opencode.
+  // Priorité : oc-harness --model, puis HARNESS_MODEL, puis le rôle, puis « default ».
+  // localOnly : le pilote refuse tout modèle dont le serveur n'est pas sur cette machine.
+  models: { default: null, build: null, planner: null, critic: null, oracle: null, recette: null, localOnly: true },
   hygiene: {
     enabled: true,
     roots: ["."],                       // dossiers dont la racine ne doit contenir que des fichiers attendus

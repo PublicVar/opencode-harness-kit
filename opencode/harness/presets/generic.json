@@ -1,5 +1,11 @@
 {
-  "_doc": "Preset minimal : hygiène intégrée seulement. Déclare tes contrôles dans .harness/harness.json (checks) et tes vérifications autorisées (verifAllow).",
-  "checks": [],
-  "opencode": { "allowShell": ["oc-verify*", "make test*", "make lint*"] }
+  "_doc": "Preset minimal : gates intégrées seulement (hygiène, diff, intégrité des tests, besoin). Déclare les gates de ta stack dans .harness/harness.json (« gates » : syntax, lint, types, test…) et tes vérifications autorisées (verifAllow). Liste : oc-gate list ; manques : oc-doctor.",
+  "gates": {},
+  "opencode": {
+    "allowShell": [
+      "oc-verify*",
+      "make test*",
+      "make lint*"
+    ]
+  }
 }

@@ -1,30 +1,35 @@
 {
-  "_doc": "Node.js / TypeScript : scripts npm s'ils existent (lint, typecheck, test), sinon node --test.",
-  "checks": [
-    {
-      "name": "syntaxe JS",
-      "cmd": "find src lib -name '*.js' -o -name '*.mjs' 2>/dev/null | xargs -r -n1 node --check",
-      "quick": true,
-      "if": "package.json"
+  "_doc": "Node.js / TypeScript : scripts npm s'ils existent (typecheck, lint, test), sinon node --test avec rapport JUnit. Vitest : surcharge gates.test par « npx vitest run --reporter=junit --outputFile=.harness/out/junit.xml --reporter=dot ».",
+  "gates": {
+    "syntax": {
+      "cmd": "for f in {files}; do node --check \"$f\" || exit 1; if grep -qE '^\\s*(import|export)\\b' \"$f\"; then node --check --input-type=module < \"$f\" || { echo \"($f)\"; exit 1; }; fi; done",
+      "level": "edit",
+      "scope": "file",
+      "match": "\\.[cm]?js$"
     },
-    {
-      "name": "typecheck",
+    "types": {
       "cmd": "npm run --if-present typecheck --silent",
-      "quick": true,
+      "level": "quick",
       "if": "package.json"
     },
-    {
-      "name": "lint",
+    "lint": {
       "cmd": "npm run --if-present lint --silent",
-      "quick": true,
+      "level": "quick",
       "if": "package.json"
     },
-    {
-      "name": "tests",
-      "cmd": "if node -e \"process.exit(require('./package.json').scripts?.test ? 0 : 1)\"; then npm test --silent; else node --test; fi",
+    "test": {
+      "cmd": "if node -e \"process.exit(require('./package.json').scripts?.test ? 0 : 1)\" 2>/dev/null; then npm test --silent; else node --test --test-reporter=junit --test-reporter-destination=.harness/out/junit.xml --test-reporter=dot --test-reporter-destination=stdout; fi",
+      "report": "junit",
+      "file": ".harness/out/junit.xml",
+      "fallback": "exit",
       "if": "package.json"
+    },
+    "deps": {
+      "cmd": "npm audit --omit=dev --audit-level=high",
+      "level": "ci",
+      "if": "package-lock.json"
     }
-  ],
+  },
   "hygiene": {
     "scanDirs": [
       "src",

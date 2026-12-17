@@ -63,7 +63,7 @@ Variables d'environnement :
 | `~/.config/opencode/plugins/` | `harness-guard.ts`, `harness-context.ts`, `harness-memory.ts`, chargés par toute instance d'opencode |
 | `~/.config/opencode/opencode.jsonc` | 5 agents (`harness-build`, `-planner`, `-critic`, `-oracle`, `-recette`) et les permissions des outils `oc-*`, entre marqueurs `>>> harness-kit`. Le reste de la config n'est pas touché ; le fichier est créé s'il n'existe pas. |
 | `~/.config/opencode/harness/` | outils, bibliothèque de config, presets, gabarits, mémoire machine, journaux hors projet |
-| `~/.local/bin/` | liens `oc-harness`, `oc-verify`, `oc-memo`, `oc-calc`, `oc-probe`, `oc-live` |
+| `~/.local/bin/` | liens `oc-harness`, `oc-verify`, `oc-gate`, `oc-doctor`, `oc-memo`, `oc-calc`, `oc-probe`, `oc-live` |
 
 Une sauvegarde horodatée de la config est faite à chaque installation (`~/.config/opencode/backup-harness-*`).
 
@@ -88,7 +88,10 @@ Une sauvegarde horodatée de la config est faite à chaque installation (`~/.con
 
 Un projet harness est un projet qui contient `.harness/harness.json`. Le pilote y ajoute :
 - une boucle externe : une session neuve par tentative, carte de tâche épinglée, outils inutiles retirés ;
-- une porte de qualité, le contrôle des livrables, les vérifications du plan filtrées et corrigées ;
+- une porte de qualité faite de **gates** nommées et indépendantes de la stack (syntax, lint, types, test…) que le preset remplit, plus des gates intégrées contre la triche sur les tests (`diff`, `test-integrity`) et contre un besoin flou ou non testé (`spec-clarity`, `spec-coverage`) ;
+- un contrôle de syntaxe après chaque fichier écrit par un agent (gates de niveau `edit`), rendu dans le résultat de l'outil ;
+- un modèle par rôle d'agent (`models`), refusé s'il ne tourne pas sur cette machine (`models.localOnly`) ;
+- le contrôle des livrables, les vérifications du plan filtrées et corrigées ;
 - un oracle qui contrôle les tests avant de les verrouiller et arbitre les conflits test/code ;
 - le verrouillage des tests déjà committés ;
 - la fusion des tâches interbloquées, l'auto-réparation, un pré-vol ;
@@ -106,6 +109,7 @@ oc-harness init                 # détecte la stack (php-symfony, node, python, 
 $EDITOR docs/SPEC.md            # le besoin + des EXEMPLES DE RÉFÉRENCE (ils deviennent l'oracle des tests)
 $EDITOR AGENTS.md .harness/harness.json   # stack, conventions, paquets autorisés, sonde
 git add -A && git commit -m "besoin"
+oc-doctor --smoke               # outils, gates exigées par le profil, modèles (locaux, connus, joignables, appel d'outil)
 oc-harness plan                 # planner rédige PLAN.md, critic le relit, planner révise
 oc-harness recette              # construit tout le plan, puis recette(s) + tâches correctives
 oc-harness status               # avancement ; aussi : oc-harness card T05, oc-harness config
@@ -130,8 +134,12 @@ Les tableaux s'ajoutent ; `["__replace", …]` remplace. Clés principales :
 | Clé | Rôle | Exemple |
 |---|---|---|
 | `preset` | stack de base | `"php-symfony"`, `"node"`, `"python"`, `"generic"` |
-| `verify.full` / `verify.quick` | porte de qualité (défaut : `oc-verify`, qui lit `checks`) | `"bin/verify"` |
-| `checks` | contrôles d'`oc-verify` : `{name, cmd, quick, if, okIfEmpty}` | `{"name":"tests","cmd":"npm test","if":"package.json"}` |
+| `verify.full` / `verify.quick` | porte de qualité (défaut : `oc-verify`, qui lance les gates) | `"bin/verify"` |
+| `gates` | gates nommées `{cmd, report, file, level, scope, match, if, min, fallback, off}` ; voir [ARCHITECTURE.md](docs/ARCHITECTURE.md) | `{"test":{"cmd":"npx vitest run --reporter=junit --outputFile=.harness/out/junit.xml","report":"junit","file":".harness/out/junit.xml"}}` |
+| `profile` | types de gates attendus par `oc-doctor` : `minimal`, `standard`, `strict` | `"strict"` |
+| `diff`, `spec` | réglages de la gate intégrée `diff` (`maxLines`, `grading`, `forbid`, `strictScope`) et des gates du besoin (`unresolved`, `idPattern`) | `{"maxLines":400}` |
+| `models` | modèle par rôle (`default`, `build`, `planner`, `critic`, `oracle`, `recette`) et `localOnly` (défaut `true`) | `{"default":"llamacpp/qwen3-coder","critic":"llamacpp/gemma4"}` |
+| `checks` | ancien format, toujours lu : `{name, cmd, quick, if, okIfEmpty}` | `{"name":"tests","cmd":"npm test","if":"package.json"}` |
 | `hygiene` | fichiers parasites et code mort (php, py, js, ts) | `{"deadCode":{"sourceDirs":["src"]}}` |
 | `paths` | `deliverableRoot`, `tests` (préfixes), `testFile` (regex), `containerRoots` | `{"containerRoots":[["/app/","app/"]]}` |
 | `verifAllow` | regex des vérifications permises dans le plan | `"^npm test$"` |
@@ -152,8 +160,10 @@ Les tableaux s'ajoutent ; `["__replace", …]` remplace. Clés principales :
 
 | Outil | Rôle |
 |---|---|
-| `oc-harness` | pilote : `init`, `plan`, `run`, `recette`, `status`, `card`, `config` |
-| `oc-verify` | porte de qualité générique (`checks` + hygiène) ; n'affiche que les échecs |
+| `oc-harness` | pilote : `init`, `plan`, `run`, `recette`, `status`, `card`, `config`, `models` ; `--model fournisseur/modèle` |
+| `oc-verify` | porte de qualité : les gates jusqu'au niveau `full` (`quick`, `ci` pour les autres) ; n'affiche que les échecs |
+| `oc-gate` | `list` des gates, lancer certaines (`oc-gate test types`), un niveau (`--level edit --files a.php`), `--record` la référence des tests |
+| `oc-doctor` | diagnostic : outils, gates exigées par le profil, modèles par rôle, versions ; `--smoke` fait appeler un outil à chaque modèle |
 | `oc-memo` | mémoire validée : `add fait/lecon`, `search`, `list`, `inject` ; `--global` pour la machine |
 | `oc-calc` | calculatrice sûre de l'oracle (aucune exécution de code arbitraire) |
 | `oc-probe` | sonde HTTP (localhost) ou CLI (`run -- …`, commandes autorisées), avec `--grep`, `--absent`, `--status` |
@@ -171,6 +181,7 @@ Les tableaux s'ajoutent ; `["__replace", …]` remplace. Clés principales :
 ## Documentation
 
 - [`docs/GUIDE.md`](docs/GUIDE.md) : utilisation, agents et ordre, garde-fous, mémoire, taille des tâches, économies.
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) : gates génériques (contrat, niveaux, gates intégrées anti-triche, profils, presets) et modèles par rôle.
 - [`docs/ETUDE-DE-CAS.md`](docs/ETUDE-DE-CAS.md) : le projet d'origine, les choix détaillés et les 17 incidents
   qui ont fait naître chaque mécanisme.
 - [`docs/diagrams/`](docs/diagrams/) : schémas interactifs (HTML autonome).

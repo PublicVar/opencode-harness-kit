@@ -67,7 +67,7 @@ Environment variables:
 | `~/.config/opencode/plugins/` | `harness-guard.ts`, `harness-context.ts`, `harness-memory.ts`, loaded by every opencode instance |
 | `~/.config/opencode/opencode.jsonc` | 5 agents (`harness-build`, `-planner`, `-critic`, `-oracle`, `-recette`) and the permissions for the `oc-*` tools, between `>>> harness-kit` markers. The rest of your config is untouched; the file is created if missing. |
 | `~/.config/opencode/harness/` | tools, config library, presets, templates, machine memory, logs for non-harness projects |
-| `~/.local/bin/` | links `oc-harness`, `oc-verify`, `oc-memo`, `oc-calc`, `oc-probe`, `oc-live` |
+| `~/.local/bin/` | links `oc-harness`, `oc-verify`, `oc-gate`, `oc-doctor`, `oc-memo`, `oc-calc`, `oc-probe`, `oc-live` |
 
 Each install makes a timestamped backup of your config in `~/.config/opencode/backup-harness-*`.
 
@@ -92,7 +92,10 @@ Each install makes a timestamped backup of your config in `~/.config/opencode/ba
 
 A harness project is one that contains `.harness/harness.json`. The driver adds:
 - an outer loop: one fresh session per attempt, a pinned task card, unneeded tools removed;
-- a quality gate, a deliverables check, plan verification commands that are filtered and corrected;
+- a quality gate made of named, stack-agnostic **gates** (syntax, lint, types, test, …) filled by the preset, plus built-in gates that catch test tampering (`diff`, `test-integrity`) and unclear or untested requirements (`spec-clarity`, `spec-coverage`);
+- a syntax check after every file an agent writes (gates of level `edit`), reported in the tool result;
+- a model per agent role (`models`), refused if it is not served on this machine (`models.localOnly`);
+- a deliverables check, plan verification commands that are filtered and corrected;
 - an oracle that checks new tests before they are locked and arbitrates test-versus-code conflicts;
 - a lock on committed tests;
 - merging of deadlocked tasks, self-repair, and a preflight check;
@@ -110,6 +113,7 @@ oc-harness init                 # detects the stack (php-symfony, node, python, 
 $EDITOR docs/SPEC.md            # the need + REFERENCE EXAMPLES (they become the oracle for tests)
 $EDITOR AGENTS.md .harness/harness.json   # stack, conventions, allowed packages, probe
 git add -A && git commit -m "spec"
+oc-doctor --smoke               # tools, gates required by the profile, models (local, known, reachable, calls a tool)
 oc-harness plan                 # planner writes PLAN.md, critic reviews it, planner revises
 oc-harness recette              # builds the whole plan, then acceptance round(s) + fix-up tasks
 oc-harness status               # progress; also: oc-harness card T05, oc-harness config
@@ -134,8 +138,12 @@ Arrays are appended; `["__replace", …]` replaces them. Main keys:
 | Key | Role | Example |
 |---|---|---|
 | `preset` | base stack | `"php-symfony"`, `"node"`, `"python"`, `"generic"` |
-| `verify.full` / `verify.quick` | quality gate (default: `oc-verify`, which reads `checks`) | `"bin/verify"` |
-| `checks` | `oc-verify` checks: `{name, cmd, quick, if, okIfEmpty}` | `{"name":"tests","cmd":"npm test","if":"package.json"}` |
+| `verify.full` / `verify.quick` | quality gate (default: `oc-verify`, which runs the gates) | `"bin/verify"` |
+| `gates` | named gates `{cmd, report, file, level, scope, match, if, min, fallback, off}`; see [ARCHITECTURE.md](docs/ARCHITECTURE.md) | `{"test":{"cmd":"npx vitest run --reporter=junit --outputFile=.harness/out/junit.xml","report":"junit","file":".harness/out/junit.xml"}}` |
+| `profile` | gate types `oc-doctor` expects: `minimal`, `standard`, `strict` | `"strict"` |
+| `diff`, `spec` | settings of the built-in `diff` gate (`maxLines`, `grading`, `forbid`, `strictScope`) and of the spec gates (`unresolved`, `idPattern`) | `{"maxLines":400}` |
+| `models` | model per role (`default`, `build`, `planner`, `critic`, `oracle`, `recette`) and `localOnly` (default `true`) | `{"default":"llamacpp/qwen3-coder","critic":"llamacpp/gemma4"}` |
+| `checks` | legacy format, still read: `{name, cmd, quick, if, okIfEmpty}` | `{"name":"tests","cmd":"npm test","if":"package.json"}` |
 | `hygiene` | stray files and dead code (php, py, js, ts) | `{"deadCode":{"sourceDirs":["src"]}}` |
 | `paths` | `deliverableRoot`, `tests` (prefixes), `testFile` (regex), `containerRoots` | `{"containerRoots":[["/app/","app/"]]}` |
 | `verifAllow` | regexes of verification commands allowed in the plan | `"^npm test$"` |
@@ -149,15 +157,17 @@ Arrays are appended; `["__replace", …]` replaces them. Main keys:
 | `recette.scenarios` | mandatory acceptance scenarios | |
 | `plan` | `minTasks`, `maxFiles`, `firstTask` (regex) | |
 | `context` | `keepResults`, `batch`, `keepReasoning`, `warnRatio`, `contextTokens` | |
-| `modelUrl` | model-server preflight; by default derived from opencode's model provider (`baseURL` + `/models`) | `"http://127.0.0.1:8080/v1/models"` |
+| `modelUrl` | model-server preflight; by default derived from each role's model provider (`baseURL` + `/models`) | `"http://127.0.0.1:8080/v1/models"` |
 | `appUrl` | running application, for `oc-live` (or `HARNESS_APP_URL`) | `"http://127.0.0.1:8000"` |
 
 ## Tools
 
 | Tool | Role |
 |---|---|
-| `oc-harness` | driver: `init`, `plan`, `run`, `recette`, `status`, `card`, `config` |
-| `oc-verify` | generic quality gate (`checks` + hygiene); prints failures only |
+| `oc-harness` | driver: `init`, `plan`, `run`, `recette`, `status`, `card`, `config`, `models`; `--model provider/model` |
+| `oc-verify` | quality gate: the gates up to `full` (`quick`, `ci` for other levels); prints failures only |
+| `oc-gate` | `list` the gates, run some (`oc-gate test types`), a level (`--level edit --files a.php`), `--record` the test baseline |
+| `oc-doctor` | readiness check: tools, gates required by the profile, models per role, versions; `--smoke` asks each model to call a tool |
 | `oc-memo` | validated memory: `add fait/lecon` (fact/lesson), `search`, `list`, `inject`; `--global` for the machine |
 | `oc-calc` | the oracle's safe calculator (no arbitrary code execution) |
 | `oc-probe` | HTTP (localhost) or CLI probe (`run -- …`, allowed commands only), with `--grep`, `--absent`, `--status` |
@@ -174,6 +184,7 @@ Arrays are appended; `["__replace", …]` replaces them. Main keys:
 ## Documentation (in French)
 
 - [`docs/GUIDE.md`](docs/GUIDE.md): usage, agents and their order, guardrails, memory, task size, savings.
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): generic gates (contract, levels, built-in anti-cheating gates, profiles, presets) and models per role.
 - [`docs/ETUDE-DE-CAS.md`](docs/ETUDE-DE-CAS.md): the original project, detailed design choices, and the 17
   incidents that led to each mechanism.
 - [`docs/diagrams/`](docs/diagrams/): interactive diagrams (standalone HTML).

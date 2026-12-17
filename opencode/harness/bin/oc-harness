@@ -13,17 +13,21 @@
 // Le pilote n'écrit jamais de code : tout passe par opencode et son modèle.
 //
 //   oc-harness init [--preset php-symfony|node|python|generic] [--force]
-//   oc-harness plan [--force] [--no-critique]
+//   oc-harness plan [--force] [--no-critique] [--no-spec-check]
 //   oc-harness run [--only T05] [--from T05] [--attempts 3] [--keep-going] [--retry-blocked]
 //                  [--no-merge] [--no-oracle] [--no-repair] [--timeout MIN]
 //   oc-harness recette [--rounds 2] [...options de run]
-//   oc-harness status | card T05 | config
+//   oc-harness status | card T05 | config | models
+// Option commune : --model fournisseur/modèle (tous les rôles ; sinon models.<rôle> de la config).
 
 import { spawnSync } from "node:child_process";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-const { KIT_HOME, loadConfig, projectRoot, rx } = await import(join(dirname(fileURLToPath(import.meta.url)), "..", "lib", "config.mjs"));
+const LIB = join(dirname(fileURLToPath(import.meta.url)), "..", "lib");
+const { KIT_HOME, loadConfig, projectRoot, rx } = await import(join(LIB, "config.mjs"));
+const { recordBaseline, runGates, formatResults } = await import(join(LIB, "gates.mjs"));
+const { describeModel, knownModels, modelProblems, opencodeInfo, resolveModels, roleOf } = await import(join(LIB, "models.mjs"));
 
 const argv = process.argv.slice(2);
 const opt = (n, d) => { const i = argv.indexOf(n); return i >= 0 ? argv[i + 1] : d; };
@@ -69,7 +73,7 @@ if (cmd === "init") {
   if (!existsSync(ocFile)) {
     const p = JSON.parse(readFileSync(join(KIT_HOME, "presets", `${preset}.json`), "utf8"));
     const allow = ["git status*", "git diff*", "git log*", "git show*", "ls*", "mkdir *", "rm *", "mv *", "cp *",
-      "oc-verify*", "oc-memo *", "oc-calc *", "oc-probe *", "oc-harness status*",
+      "oc-verify*", "oc-gate *", "oc-memo *", "oc-calc *", "oc-probe *", "oc-harness status*",
       "rtk git status*", "rtk git diff*", "rtk git log*", "rtk git show*", "rtk ls*", "rtk grep *",
       "head *", "tail *", "grep *", "wc *", "sort*", "uniq*", "cut *", "echo *", ...(p.opencode?.allowShell ?? [])];
     const rules = [
@@ -97,7 +101,7 @@ ${JSON.stringify({
   copyIfAbsent(join(T, "AGENTS.md"), join(ROOT, "AGENTS.md"));
   copyIfAbsent(join(T, "SPEC.md"), join(ROOT, "docs", "SPEC.md"));
   const gi = join(ROOT, ".gitignore");
-  const lines = [".harness/logs/", ".harness/runs/", ".harness/task.md", ".harness/verdict.md", ".harness/recette.md", ".harness/unlocked.json", "PLAN.proposition.md", "PLAN.critique.md"];
+  const lines = [".harness/logs/", ".harness/runs/", ".harness/out/", ".harness/metrics/", ".harness/task.md", ".harness/verdict.md", ".harness/recette.md", ".harness/unlocked.json", "PLAN.proposition.md", "PLAN.critique.md"];
   const cur = existsSync(gi) ? readFileSync(gi, "utf8") : "";
   const add = lines.filter((l) => !cur.split("\n").includes(l));
   if (add.length) { appendFileSync(gi, (cur && !cur.endsWith("\n") ? "\n" : "") + "# harness-kit\n" + add.join("\n") + "\n"); say(".gitignore complété"); }
@@ -119,6 +123,21 @@ const docsList = () => [cfg.docs.spec, ...(cfg.docs.knowledge ?? [])].filter(Boo
 
 if (cmd === "config") { console.log(JSON.stringify(cfg, null, 2)); process.exit(0); }
 
+// ================================================================= modèles par rôle
+const MODELS = resolveModels(cfg, opt("--model") ?? process.env.HARNESS_MODEL);
+const usedModels = new Set();
+let defaultModel = null; // modèle par défaut d'opencode, lu au pré-vol
+if (cmd === "models") {
+  const info = opencodeInfo(ROOT), known = knownModels(ROOT);
+  for (const [role, spec] of Object.entries(MODELS)) {
+    const d = describeModel(spec, info, known);
+    console.log(`${role.padEnd(8)} ${(d.effective ?? "?").padEnd(32)} ${spec ? "" : "(défaut opencode) "}${d.local ? "local" : "DISTANT"} ${d.baseURL ?? ""}${d.known === false ? "  INCONNU" : ""}`);
+  }
+  const problems = modelProblems(cfg, MODELS, info, known);
+  for (const p of problems) console.log(`PROBLÈME ${p}`);
+  process.exit(problems.length ? 1 : 0);
+}
+
 // ================================================================= plan (fichier)
 function parsePlan(file = PLAN) {
   if (!existsSync(file)) return [];
@@ -129,7 +148,9 @@ function parsePlan(file = PLAN) {
     if (cur && /^\s{2,}\S/.test(line)) {
       const t = line.trim();
       const kv = t.match(/^(verif|fichiers|files|docs):\s*(.*)$/);
-      if (kv) ({ verif: cur.verif, fichiers: cur.files, files: cur.files, docs: cur.docs })[kv[1]].push(kv[2]);
+      // « verify.quick » / « verify.full » : nom de la clé écrit à la place de la commande (petit modèle) -> la commande.
+      const val = kv?.[1] === "verif" ? ({ "verify.quick": VERIFY_QUICK, "verify.full": VERIFY_FULL })[kv[2].trim().replace(/^`|`$/g, "")] ?? kv[2] : kv?.[2];
+      if (kv) ({ verif: cur.verif, fichiers: cur.files, files: cur.files, docs: cur.docs })[kv[1]].push(val);
       else cur.body.push(t);
     } else if (cur && line.trim() && !/^\s/.test(line)) cur = null;
   });
@@ -151,7 +172,7 @@ const git = (a) => sh(`git ${a}`);
 const dirty = () => git("status --porcelain").stdout.trim();
 function commit(msg) {
   git("add -A");
-  return sh("git commit -q -F -", { input: `${msg}\n\nGenerated-By: harness-kit (opencode + ${cfg.modelName ?? "modèle local"})\n` }).status === 0;
+  return sh("git commit -q -F -", { input: `${msg}\n\nGenerated-By: harness-kit (opencode + ${[...usedModels].join(", ") || cfg.modelName || "modèle local"})\n` }).status === 0;
 }
 function shelve(label) { if (dirty()) sh(`git stash push -u -q -m ${q("harness: " + label)}`); }
 
@@ -199,14 +220,16 @@ function compact(text) {
 }
 function gate(task) {
   const parts = []; let ok = true;
+  // Fichiers déclarés de la tâche : la gate « diff » autorise leur modification (fichiers de notation compris).
+  const env = { ...process.env, HARNESS_TASK_FILES: task.files.join(",").split(/[,;\s]+/).map((f) => f.replace(/[`()]/g, "")).filter(Boolean).join(",") };
   for (const v of task.verif) {
     if (unsafeVerif(v)) { parts.push(`$ ${v}\nREFUSÉ par le pilote : vérification hors liste blanche (verifAllow).`); ok = false; continue; }
-    const r = sh(v, { timeout: 15 * 60e3 });
+    const r = sh(v, { timeout: 15 * 60e3, env });
     parts.push(`$ ${v}\n${head(compact(r.stdout + r.stderr), 50)}`);
     if (r.status !== 0) ok = false;
   }
   const finalCheck = task.verif.some((v) => v.trim() === VERIFY_QUICK) ? VERIFY_QUICK : VERIFY_FULL;
-  const r = sh(finalCheck, { timeout: 15 * 60e3 });
+  const r = sh(finalCheck, { timeout: 15 * 60e3, env });
   parts.push(`$ ${finalCheck}\n${head(compact(r.stdout + r.stderr), 60)}`);
   if (r.status !== 0) ok = false;
   // Livrables : présents et modifiés (sinon : faux vert d'un agent qui n'a rien écrit).
@@ -229,12 +252,14 @@ function runAgent(task, attempt, cardText, agent, prompt) {
   const out = join(RUNS, `${task.id}-essai${attempt}.jsonl`);
   prompt ??= `Réalise la tâche ${task.id} décrite dans la section « Mission en cours » de tes instructions. Suis la méthode imposée et termine par le rapport en 3 lignes.`;
   const t0 = Date.now();
-  const r = spawnSync("opencode", ["run", "--standalone", "--agent", agent, "--title", `harness ${task.id} essai ${attempt}`, "--format", "json", prompt],
+  const model = MODELS[roleOf(cfg, agent)] ?? null;
+  usedModels.add(model ?? defaultModel ?? "modèle par défaut d'opencode");
+  const r = spawnSync("opencode", ["run", "--standalone", "--agent", agent, ...(model ? ["--model", model] : []), "--title", `harness ${task.id} essai ${attempt}`, "--format", "json", prompt],
     { cwd: ROOT, encoding: "utf8", timeout: TIMEOUT_MIN * 60e3, maxBuffer: 256 << 20, env: { ...process.env, HARNESS_TASK: TASK } });
   writeFileSync(out, (r.stdout ?? "") + (r.stderr ? `\n#STDERR\n${r.stderr}` : ""));
   let report = "";
   for (const l of (r.stdout ?? "").split("\n")) { try { const ev = JSON.parse(l); const t = ev?.text ?? ev?.part?.text; if (typeof t === "string" && t.trim()) report = t; } catch {} }
-  return { secs: Math.round((Date.now() - t0) / 1000), timedOut: r.error?.code === "ETIMEDOUT", report: tail(report, 6) };
+  return { secs: Math.round((Date.now() - t0) / 1000), timedOut: r.error?.code === "ETIMEDOUT", report: tail(report, 6), model };
 }
 
 // ================================================================= oracle
@@ -352,7 +377,7 @@ Documents de référence : ${docsList()}
         sh(`oc-memo add lecon ${q(`${task.id} : test ${locked[0]} jugé contraire aux documents par l'oracle ; dériver les valeurs attendues des exemples de référence`)} --tache ${task.id}`);
       } else if (o.verdict === "CODE") g.output += `\n\nARBITRAGE de l'oracle : ${locked.join(", ")} est conforme ; c'est le code qui doit changer :\n${o.text}`;
     }
-    log({ task: task.id, attempt, secs: res.secs, timedOut: res.timedOut, ok: g.ok });
+    log({ task: task.id, attempt, secs: res.secs, timedOut: res.timedOut, ok: g.ok, model: res.model });
     say(`  essai ${attempt} : ${res.secs}s, porte ${g.ok ? "VERTE" : "ROUGE"}${res.timedOut ? " (délai dépassé)" : ""}`);
     if (g.ok) {
       mark(task, "x");
@@ -362,6 +387,7 @@ Documents de référence : ${docsList()}
         if (first) sh(`oc-memo add lecon ${q(`${task.id} : piège « ${first.trim().slice(0, 150)} » (résolu à l'essai ${attempt})`)} --tache ${task.id}`);
       }
       commit(`${task.id}: ${task.title} (essai ${attempt})`);
+      recordBaseline(ROOT); // référence de test-integrity : les compteurs de tests ne pourront plus baisser
       return true;
     }
     feedback = `Rapport de l'agent : ${res.report || "(aucun)"}\nSortie de la porte de qualité :\n${g.output}\nFichiers modifiés :\n${git("diff --stat HEAD").stdout.trim() || "(aucun)"}${dirty() ? "\n" + git("status --porcelain").stdout.trim().split("\n").filter((l) => l.startsWith("??")).slice(0, 10).join("\n") : ""}`;
@@ -396,6 +422,10 @@ function validatePlan(file, start = 1, min = cfg.plan.minTasks) {
 }
 function plan() {
   if (existsSync(PLAN) && !flag("--force")) { say("PLAN.md existe déjà (--force pour replanifier)."); return true; }
+  if (!flag("--no-spec-check")) {
+    const sc = runGates(cfg, ROOT, { names: ["spec-clarity"], record: false });
+    if (!sc.ok) { console.log(formatResults(sc.results)); say("le besoin contient des points à préciser : complète-le (ou --no-spec-check) avant de planifier."); return false; }
+  }
   let feedback = "", critiqued = false;
   for (let attempt = 1; attempt <= ATTEMPTS + 1; attempt++) {
     const c = `## Mission : rédiger le plan de construction (essai ${attempt})
@@ -525,29 +555,22 @@ ${text.slice(0, 2500)}
 }
 
 // ================================================================= boucle
-// URL du serveur du modèle par défaut d'opencode : fournisseur du « model » de la config résolue, baseURL + /models.
-function detectModelUrl() {
-  try {
-    const docs = JSON.parse(sh("opencode debug config", { timeout: 30e3 }).stdout);
-    let model, providers = {};
-    for (const d of [].concat(docs)) {
-      const i = d.info ?? d;
-      if (i.model) model = i.model;
-      Object.assign(providers, i.provider ?? {}, i.providers ?? {});
-    }
-    const id = typeof model === "string" ? model.split("/")[0] : model?.providerID;
-    const p = providers[id];
-    const base = p?.settings?.baseURL ?? p?.options?.baseURL;
-    return base ? base.replace(/\/+$/, "") + "/models" : null;
-  } catch { return null; }
-}
 function preflight() {
   for (const c of cfg.setup ?? []) sh(c, { timeout: 10 * 60e3 });
-  const modelUrl = process.env.HARNESS_MODEL_URL ?? cfg.modelUrl ?? detectModelUrl();
-  if (modelUrl) {
-    const code = sh(`curl -s -m 10 -o /dev/null -w '%{http_code}' ${q(modelUrl)}`).stdout.trim();
-    if (!code || code === "000") { say(`pré-vol : serveur du modèle injoignable (${modelUrl}). Arrêt.`); process.exit(4); }
-  } else say("pré-vol : URL du serveur du modèle inconnue, contrôle sauté (règle modelUrl dans .harness/harness.json).");
+  // Modèles : connus d'opencode, locaux (models.localOnly), serveurs joignables.
+  const info = opencodeInfo(ROOT), known = knownModels(ROOT);
+  const problems = info ? modelProblems(cfg, MODELS, info, known) : ["configuration opencode illisible (opencode debug config)"];
+  if (problems.length) { for (const p of problems) say(`pré-vol : ${p}`); say("Arrêt (oc-harness models pour le détail)."); process.exit(4); }
+  defaultModel = info.model;
+  const urls = process.env.HARNESS_MODEL_URL ?? cfg.modelUrl
+    ? [process.env.HARNESS_MODEL_URL ?? cfg.modelUrl]
+    : [...new Set(Object.values(MODELS).map((s) => describeModel(s, info, known).baseURL).filter(Boolean).map((b) => b.replace(/\/+$/, "") + "/models"))];
+  for (const u of urls) {
+    const code = sh(`curl -s -m 10 -o /dev/null -w '%{http_code}' ${q(u)}`).stdout.trim();
+    if (!code || code === "000") { say(`pré-vol : serveur du modèle injoignable (${u}). Arrêt.`); process.exit(4); }
+  }
+  if (!urls.length) say("pré-vol : URL du serveur du modèle inconnue, contrôle sauté (règle modelUrl dans .harness/harness.json).");
+  say(`modèles : ${[...new Set(Object.entries(MODELS).map(([r, m]) => `${r}=${m ?? info.model}`))].join(", ")}`);
   for (const t of ["opencode", "git", "node", "oc-memo"]) if (sh(`command -v ${t}`).status !== 0) { say(`pré-vol : ${t} introuvable (PATH). Arrêt.`); process.exit(4); }
   for (const p of cfg.preflight ?? []) if (sh(p.cmd, { timeout: 120e3 }).status !== 0) { say(`pré-vol : ${p.name} en échec — ${p.why ?? p.cmd}. Arrêt.`); process.exit(4); }
 }
@@ -603,5 +626,5 @@ else if (cmd === "status") {
   if (cmd === "recette") for (let r = 1; r <= +opt("--rounds", 2); r++) { if (!recette(r)) break; runPlan(); }
   say("plan terminé.");
 } else {
-  console.log("usage : oc-harness init [--preset P] | plan [--force] | run [options] | recette [--rounds N] | status | card Txx | config");
+  console.log("usage : oc-harness init [--preset P] | plan [--force] | run [options] | recette [--rounds N] | status | card Txx | config | models  (--model fournisseur/modèle)");
 }
