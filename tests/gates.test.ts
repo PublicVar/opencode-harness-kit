@@ -231,3 +231,17 @@ describe("pilote", () => {
     expect(r2.stdout).toContain("Définition de fini : `oc-verify quick` sortent en VERT");
   });
 });
+
+describe("preset node", () => {
+  test("rapport JUnit produit sans script test et avec « node --test » ; autre script jugé au code de sortie", () => {
+    const gate = JSON.parse(readFileSync(join(import.meta.dir, "..", "opencode", "harness", "presets", "node.json"), "utf8")).gates.test;
+    for (const [scripts, junit] of [[{}, true], [{ test: "node --test" }, true], [{ test: "echo autre" }, false]] as const) {
+      const root = project({ ...ONLY_BUILTIN, gates: { test: gate } }, {
+        "package.json": JSON.stringify({ type: "module", scripts }),
+        "test/a.test.js": `import test from "node:test"; import assert from "node:assert";\ntest("a", () => assert.equal(1, 1));\n` });
+      const r = run(root, { names: ["test"] });
+      expect(status(r, "test")).toBe("ok");
+      expect(r.metrics.junit?.tests ?? null).toBe(junit ? 1 : null);
+    }
+  });
+});

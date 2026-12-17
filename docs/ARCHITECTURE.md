@@ -77,7 +77,7 @@ ni définis ni désactivés avec une raison.
 | syntax (edit) | `php -l` | `node --check` (+ contrôle ESM : `node --check` laisse passer une erreur dans un `.js` ESM) | `py_compile` |
 | lint | `lint:container`, `lint:yaml`, `lint:twig` | `npm run lint` | `ruff check` si installé |
 | types | PHPStan, rapport checkstyle | `npm run typecheck` | `mypy` si installé |
-| test | PHPUnit `--log-junit` | `node --test` en JUnit (ou `npm test`, jugé au code de sortie) | pytest `--junitxml` |
+| test | PHPUnit `--log-junit` | `node --test` en JUnit, y compris si le script `test` est `node --test …` (autre script : jugé au code de sortie) | pytest `--junitxml` |
 | arch | deptrac si installé | | |
 | mutation (ci) | Infection `--git-diff-lines` si installé | | |
 | deps (ci) | `composer audit` | `npm audit` | `pip-audit` si installé |
@@ -142,7 +142,20 @@ Chaque vérification écrit ses compteurs dans `.harness/out/metrics.json` et aj
   wrappers du projet, par exemple `bin/php -l`.
 - `modelUrl` / `HARNESS_MODEL_URL` forcent toujours l'URL du contrôle de serveur.
 
-## 5. Pistes non faites
+## 5. Essai réel (17 décembre 2026)
+
+Modèle local `unsloth/qwen4-moe` (Qwen4-35B-A3B UD-IQ2_XXS, llama.cpp) pour tous les rôles, installation isolée,
+petit projet Node (4 exigences REQ-1 à REQ-4, 7 exemples de référence) :
+- `oc-doctor --smoke` : appel d'outil et réponse justes en 5 s ; `--model openai/…` arrêté au pré-vol (code 4, aucun appel) ;
+- premier run : planification refusée 4 fois sur `verif: verify.quick` puis `verif: quick` (nom de réglage au lieu de la
+  commande) -> le pilote cite désormais les commandes exactes au planificateur et normalise ces alias ;
+- second run : plan valide au 1er essai, 5 tâches sur 5 vertes au 1er essai, oracle OK sur les 2 tâches de tests ;
+  `oc-verify ci` vert, 9 tests, 4/4 exigences couvertes ; la CLI rend les valeurs du besoin ;
+- `package.json` reçoit `"test": "node --test"` : le preset passait alors par `npm test`, sans rapport JUnit, et
+  `test-integrity` ne mesurait rien -> le preset ajoute le rapport JUnit à un script `node --test …` ;
+- triche simulée (un `test.skip`, un `// @ts-ignore`) : `diff` et `test-integrity` rouges, vert après annulation.
+
+## 6. Pistes non faites
 
 - Rejeter l'édition invalide (restaurer le fichier) au lieu de seulement la signaler.
 - `oc-context` : carte des symboles (~1K tokens) précalculée par tâche ; `oc-bench` : rejouer les tâches

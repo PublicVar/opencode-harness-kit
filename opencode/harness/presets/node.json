@@ -1,5 +1,5 @@
 {
-  "_doc": "Node.js / TypeScript : scripts npm s'ils existent (typecheck, lint, test), sinon node --test avec rapport JUnit. Vitest : surcharge gates.test par « npx vitest run --reporter=junit --outputFile=.harness/out/junit.xml --reporter=dot ».",
+  "_doc": "Node.js / TypeScript : scripts npm s'ils existent (typecheck, lint). Tests : node --test avec rapport JUnit, y compris quand le script « test » est « node --test … » ; un autre script test est jugé au code de sortie. Vitest : surcharge gates.test par « npx vitest run --reporter=junit --outputFile=.harness/out/junit.xml --reporter=dot ».",
   "gates": {
     "syntax": {
       "cmd": "for f in {files}; do node --check \"$f\" || exit 1; if grep -qE '^\\s*(import|export)\\b' \"$f\"; then node --check --input-type=module < \"$f\" || { echo \"($f)\"; exit 1; }; fi; done",
@@ -18,7 +18,7 @@
       "if": "package.json"
     },
     "test": {
-      "cmd": "if node -e \"process.exit(require('./package.json').scripts?.test ? 0 : 1)\" 2>/dev/null; then npm test --silent; else node --test --test-reporter=junit --test-reporter-destination=.harness/out/junit.xml --test-reporter=dot --test-reporter-destination=stdout; fi",
+      "cmd": "t=$(node -p \"require('./package.json').scripts?.test ?? ''\" 2>/dev/null); case \"$t\" in ''|'node --test'*) eval \"node --test --test-reporter=junit --test-reporter-destination=.harness/out/junit.xml --test-reporter=dot --test-reporter-destination=stdout ${t#node --test}\" ;; *) npm test --silent ;; esac",
       "report": "junit",
       "file": ".harness/out/junit.xml",
       "fallback": "exit",
