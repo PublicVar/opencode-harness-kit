@@ -149,7 +149,8 @@ function parsePlan(file = PLAN) {
       const t = line.trim();
       const kv = t.match(/^(verif|fichiers|files|docs):\s*(.*)$/);
       // « verify.quick » / « verify.full » : nom de la clé écrit à la place de la commande (petit modèle) -> la commande.
-      const val = kv?.[1] === "verif" ? ({ "verify.quick": VERIFY_QUICK, "verify.full": VERIFY_FULL })[kv[2].trim().replace(/^`|`$/g, "")] ?? kv[2] : kv?.[2];
+      const alias = { "verify.quick": VERIFY_QUICK, "verify quick": VERIFY_QUICK, quick: VERIFY_QUICK, "verify.full": VERIFY_FULL, "verify full": VERIFY_FULL, full: VERIFY_FULL, verify: VERIFY_FULL };
+      const val = kv?.[1] === "verif" ? alias[kv[2].trim().replace(/^`|`$/g, "").toLowerCase()] ?? kv[2] : kv?.[2];
       if (kv) ({ verif: cur.verif, fichiers: cur.files, files: cur.files, docs: cur.docs })[kv[1]].push(val);
       else cur.body.push(t);
     } else if (cur && line.trim() && !/^\s/.test(line)) cur = null;
@@ -430,6 +431,7 @@ function plan() {
   for (let attempt = 1; attempt <= ATTEMPTS + 1; attempt++) {
     const c = `## Mission : rédiger le plan de construction (essai ${attempt})
 1. Lis AGENTS.md, ${cfg.docs.spec}, puis .harness/planner-format.md (format OBLIGATOIRE).
+   Commandes de vérification de ce projet : rapide « ${VERIFY_QUICK} », complète « ${VERIFY_FULL} » ; une ligne verif: contient une commande exacte, jamais un nom de réglage.
 2. Parcours ${(cfg.docs.knowledge ?? []).join(", ") || "les autres documents de docs/"} (titres de sections : grep "^## ").
 3. Écris PLAN.proposition.md avec l'outil write (réécris-le en entier s'il existe). Rien d'autre.
 4. Réponds en 2 lignes : nombre de tâches, première et dernière tâche.${feedback ? `\n\n## Essai précédent refusé — corrige ces points\n${feedback}` : ""}`;

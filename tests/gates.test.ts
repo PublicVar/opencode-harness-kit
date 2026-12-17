@@ -224,8 +224,10 @@ describe("contrôle à l'édition (harness-guard)", () => {
 
 describe("pilote", () => {
   test("une ligne « verif: verify.quick » du plan devient la commande de vérification rapide", () => {
-    const root = project({ preset: "generic" }, { "PLAN.md": "# Plan\n\n- [ ] T01 Écrire le test\n  fichiers: test/a.test.js\n  verif: `verify.quick`\n" });
+    const root = project({ preset: "generic" }, { "PLAN.md": "# Plan\n\n- [ ] T01 Écrire le test\n  fichiers: test/a.test.js\n  verif: `verify.quick`\n- [ ] T02 Coder\n  fichiers: src/a.js\n  verif: quick\n" });
     const r = spawnSync("node", [join(import.meta.dir, "..", "opencode", "harness", "bin", "oc-harness"), "card", "T01"], { cwd: root, encoding: "utf8", env: { ...process.env } });
     expect(r.stdout).toContain("Définition de fini : `oc-verify quick` sortent en VERT");
+    const r2 = spawnSync("node", [join(import.meta.dir, "..", "opencode", "harness", "bin", "oc-harness"), "card", "T02"], { cwd: root, encoding: "utf8", env: { ...process.env } });
+    expect(r2.stdout).toContain("Définition de fini : `oc-verify quick` sortent en VERT");
   });
 });
