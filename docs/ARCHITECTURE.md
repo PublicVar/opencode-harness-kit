@@ -145,6 +145,19 @@ un refus est renvoyé à l'agent avec les erreurs exactes (2 fois au plus). Les 
 `docs/sources/pages/` : la gate se revérifie partout, hors ligne. L'humain relit la fiche et la committe ; les autres
 agents la lisent comme n'importe quel document du projet.
 
+**Les autres agents demandent, le pilote cherche.** Toute mission (tâche, oracle, plan, besoin) rappelle :
+pas d'internet, voici les fiches vérifiées de `docs/sources/` (le pilote les ajoute d'office aux documents de
+référence) ; s'il manque un fait externe, ne pas le deviner mais écrire une ligne seule
+`SOURCE MANQUANTE : <question précise>` et s'arrêter. Le gabarit `AGENTS.md` et les refus du garde-fou
+(`oc-fetch`, outils web) disent la même chose. Le pilote lit cette ligne, lance la recherche sur la question
+(fiche `docs/sources/auto-<question>.md`), puis relance le même essai avec la fiche : la recherche ne coûte pas
+d'essai à la tâche. Une même question n'est cherchée qu'une fois par lancement, et `research.autoMax` (3) borne
+le nombre de recherches ; `research.auto: false` les coupe. Si rien de vérifiable n'est trouvé, l'agent reprend
+sans la fiche, avec consigne de ne rien inventer et d'écrire son hypothèse.
+La fiche sert tout de suite (elle a passé la gate `sources`) et part dans le commit de la tâche ; l'humain la relit
+ensuite : elle est listée dans `.harness/a-relire.md`, en fin de lancement et par `oc-harness status`.
+La recette ne déclenche pas de recherche : un fait externe absent des fiches y est un écart à signaler.
+
 ## 4. Les modèles par rôle
 
 Chaque rôle d'agent (`research`, `spec`, `build`, `planner`, `critic`, `oracle`, `recette`) peut tourner sur un modèle différent.
@@ -229,6 +242,16 @@ sans URL de départ, modèle local `unsloth/qwen4-moe`, projet vierge :
   découpé comme une commande « 1 », `echo` et `sed -n` sont permis au documentaliste. La 4e passe n'apportait
   qu'un fait : l'exploration s'arrête désormais aussi quand rien n'est à reprendre ni « À creuser ».
 - Durée : environ 45 minutes (passes de 5 à 15 minutes sur ce modèle).
+
+### Source manquante pendant une tâche (18 décembre 2026)
+
+Projet vierge, une tâche : écrire le plafond 2026 de l'avantage par demi-part de quotient familial, chiffre
+absent du projet. Modèle local `unsloth/qwen4-moe`. Le constructeur a cherché dans le projet et dans la mémoire,
+n'a pas deviné, et a écrit `SOURCE MANQUANTE : …` ; le pilote a lancé la recherche (2 passes, 10 faits vérifiés,
+fiche de 9 faits officiels tirés de BOFiP), puis relancé l'essai 1 avec la fiche : `1807` écrit, porte verte du
+premier coup, valeur identique à la référence établie à la main. Le commit de la tâche avait échoué en silence
+(environnement d'essai sans identité git) : le pré-vol vérifie désormais l'identité git, et un commit impossible
+est signalé.
 
 ## 8. Pistes non faites
 

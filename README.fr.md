@@ -91,7 +91,9 @@ Un projet harness est un projet qui contient `.harness/harness.json`. Le pilote 
 - une porte de qualité faite de **gates** nommées et indépendantes de la stack (syntax, lint, types, test…) que le preset remplit, plus des gates intégrées contre la triche sur les tests (`diff`, `test-integrity`) et contre un besoin mal formé, flou ou non testé (`spec-format`, `spec-clarity`, `spec-coverage`) ;
 - un agent d'entretien (`oc-harness spec`, agent `harness-spec`) qui écrit le besoin dans ce format avec toi ;
 - un documentaliste (`oc-harness research`, agent `harness-research`) qui cherche dans les sources web et rend une fiche
-  de faits cités mot pour mot, vérifiée hors ligne par la gate `sources` ; seul agent à lire le web, il ne peut rien exécuter ;
+  de faits cités mot pour mot, vérifiée hors ligne par la gate `sources` ; seul agent à lire le web, il ne peut rien exécuter.
+  Les autres agents lisent ces fiches ; s'il leur manque un fait, ils écrivent `SOURCE MANQUANTE : <question>` et le
+  pilote lance la recherche puis les relance (fiche listée dans `.harness/a-relire.md` pour relecture) ;
 - un contrôle de syntaxe après chaque fichier écrit par un agent (gates de niveau `edit`), rendu dans le résultat de l'outil ;
 - un modèle par rôle d'agent (`models`), refusé s'il ne tourne pas sur cette machine (`models.localOnly`) ;
 - le contrôle des livrables, les vérifications du plan filtrées et corrigées ;
@@ -145,7 +147,7 @@ Les tableaux s'ajoutent ; `["__replace", …]` remplace. Clés principales :
 | `gates` | gates nommées `{cmd, report, file, level, scope, match, if, min, fallback, off}` ; voir [ARCHITECTURE.md](docs/ARCHITECTURE.md) | `{"test":{"cmd":"npx vitest run --reporter=junit --outputFile=.harness/out/junit.xml","report":"junit","file":".harness/out/junit.xml"}}` |
 | `profile` | types de gates attendus par `oc-doctor` : `minimal`, `standard`, `strict` | `"strict"` |
 | `diff`, `spec` | réglages de la gate intégrée `diff` (`maxLines`, `grading`, `forbid`, `strictScope`) et des gates du besoin (`sections`, `vague`, `unresolved`, `idPattern`) | `{"maxLines":400}` |
-| `research` | recherche web : `trusted` (familles de domaines officielles, ex. `gouv.fr`), `requireOfficial`, `dir`, `search`, `maxSectionTokens`, `passes` | `{"trusted":["bofip.impots.gouv.fr"]}` |
+| `research` | recherche web : `trusted` (familles de domaines officielles, ex. `gouv.fr`), `requireOfficial`, `dir`, `search`, `maxSectionTokens`, `passes`, `auto` (recherche sur `SOURCE MANQUANTE`), `autoMax` | `{"trusted":["bofip.impots.gouv.fr"]}` |
 | `models` | modèle par rôle (`default`, `research`, `spec`, `build`, `planner`, `critic`, `oracle`, `recette`) et `localOnly` (défaut `true`) | `{"default":"llamacpp/qwen3-coder","critic":"llamacpp/gemma4"}` |
 | `checks` | ancien format, toujours lu : `{name, cmd, quick, if, okIfEmpty}` | `{"name":"tests","cmd":"npm test","if":"package.json"}` |
 | `hygiene` | fichiers parasites et code mort (php, py, js, ts) | `{"deadCode":{"sourceDirs":["src"]}}` |

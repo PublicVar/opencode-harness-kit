@@ -121,6 +121,8 @@ export const DEFAULTS = {
     search: "https://html.duckduckgo.com/html/?q={q}",
     maxSectionTokens: 2500,             // au-delà, oc-fetch rend le sous-plan d'une section au lieu de la couper
     passes: 4,                          // passes d'exploration au plus avant la synthèse
+    auto: true,                         // un agent qui écrit « SOURCE MANQUANTE : … » déclenche une recherche
+    autoMax: 3,                         // recherches automatiques au plus par lancement du pilote
     timeoutSec: 20,
     allowPrivate: false,                // tests du kit seulement
   },

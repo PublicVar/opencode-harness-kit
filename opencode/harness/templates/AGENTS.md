@@ -12,6 +12,7 @@
 - Vérifier : la commande indiquée dans « Définition de fini » de la carte de tâche (vérification rapide pendant l'écriture, complète avant le rapport). Une seule gate : `oc-gate <nom>` (ex. `oc-gate test`) ; la liste : `oc-gate list`.
 - Après chaque écriture, le harness vérifie le fichier (syntaxe…) : une ligne « contrôle à l'édition … ROUGE » se corrige tout de suite.
 - Mémoire : `oc-memo search "<mots>"` avant d'attaquer un problème connu ; `oc-memo add lecon "<symptôme> -> <correctif>"` après en avoir résolu un.
+- Pas d'internet. Les règles et chiffres externes vérifiés (citations exactes, sources officielles) sont dans `docs/sources/`. S'il te manque un fait externe, ne le devine pas : écris une ligne seule « SOURCE MANQUANTE : <question précise> » et arrête-toi. Le pilote fait faire la recherche par l'agent `harness-research`, puis te relance avec la fiche.
 
 ## Budget de contexte
 - `read` avec `offset`/`limit`, 200 lignes max. Chercher (`grep`, `glob`) avant de lire.

@@ -26,7 +26,7 @@
 // Option commune : --model fournisseur/modèle (tous les rôles ; sinon models.<rôle> de la config).
 
 import { spawnSync } from "node:child_process";
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -134,7 +134,14 @@ const A = cfg.agents;
 const VERIFY_FULL = cfg.verify.full, VERIFY_QUICK = cfg.verify.quick;
 const DROOT = cfg.paths.deliverableRoot ?? "";
 const log = (o) => appendFileSync(join(LOGS, "driver.jsonl"), JSON.stringify({ ts: new Date().toISOString(), ...o }) + "\n");
-const docsList = () => [cfg.docs.spec, ...(cfg.docs.knowledge ?? [])].filter(Boolean).join(", ");
+/** Fiches de sources vérifiées (docs/sources/*.md) : lues par tous les agents comme le reste de la documentation. */
+const sourceFiches = () => { const d = join(ROOT, cfg.research.dir); return existsSync(d) ? readdirSync(d).filter((f) => f.endsWith(".md") && !/^readme\.md$/i.test(f)).sort().map((f) => `${cfg.research.dir}/${f}`) : []; };
+const docsList = () => [cfg.docs.spec, ...(cfg.docs.knowledge ?? []), ...sourceFiches()].filter(Boolean).join(", ");
+/** Règle commune : pas d'internet ; un fait externe manquant se demande au pilote, qui lance l'agent documentaliste. */
+const NO_WEB = (canAsk = true) => `Pas d'accès à internet. Règles et chiffres externes vérifiés (citations exactes, sources officielles) : ${sourceFiches().join(", ") || "aucune fiche pour l'instant"}.${canAsk
+  ? ` S'il te manque un fait externe (règle, taux, seuil, norme, comportement d'une API publique) : ne le devine pas ; écris une ligne seule « SOURCE MANQUANTE : <question précise> » et arrête-toi : le pilote fait faire la recherche par l'agent ${cfg.agents.research}, puis te relance avec la fiche.`
+  : " Un fait externe absent de ces fiches se signale comme écart, sans le deviner."}`;
+const missingSource = (text) => String(text ?? "").match(/^\s*[-*]?\s*\**SOURCE MANQUANTE\**\s*:\s*(.{6,300}?)\s*$/mi)?.[1] ?? null;
 
 if (cmd === "config") { console.log(JSON.stringify(cfg, null, 2)); process.exit(0); }
 
@@ -188,7 +195,9 @@ const git = (a) => sh(`git ${a}`);
 const dirty = () => git("status --porcelain").stdout.trim();
 function commit(msg) {
   git("add -A");
-  return sh("git commit -q -F -", { input: `${msg}\n\nGenerated-By: harness-kit (opencode + ${[...usedModels].join(", ") || cfg.modelName || "modèle local"})\n` }).status === 0;
+  const r = sh("git commit -q -F -", { input: `${msg}\n\nGenerated-By: harness-kit (opencode + ${[...usedModels].join(", ") || cfg.modelName || "modèle local"})\n` });
+  if (r.status !== 0 && !/nothing to commit|rien à valider/i.test(r.stdout + r.stderr)) say(`commit impossible (${(r.stderr || r.stdout).trim().split("\n")[0]}) : le travail reste dans l'arbre de travail.`);
+  return r.status === 0;
 }
 function shelve(label) { if (dirty()) sh(`git stash push -u -q -m ${q("harness: " + label)}`); }
 
@@ -285,11 +294,14 @@ Méthode (budget : 12 appels d'outils, verdict écrit AVANT d'atteindre ce budge
 - Lis seulement les lignes utiles (read avec offset/limit).
 - Si tu manques de temps : écris quand même .harness/verdict.md avec ton meilleur jugement.`;
 function oracle(id, mission) {
+  let asked = false, extra = "";
   for (let n = 1; n <= 2; n++) {
     sh(`rm -f ${q(VERDICT)}`);
-    const res = runAgent({ id }, n, mission + ORACLE_METHOD + (n > 1 ? "\n\nATTENTION : ta tentative précédente n'a produit aucun verdict. Écris .harness/verdict.md en priorité." : ""),
+    const res = runAgent({ id }, n, mission + ORACLE_METHOD + `\n- ${NO_WEB()}` + extra + (n > 1 ? "\n\nATTENTION : ta tentative précédente n'a produit aucun verdict. Écris .harness/verdict.md en priorité." : ""),
       A.oracle, "Rends ton verdict comme décrit dans la section « Mission en cours » de tes instructions.");
     const text = existsSync(VERDICT) ? readFileSync(VERDICT, "utf8").trim() : "";
+    const need = !asked && missingSource(`${res.report}\n${text}`);
+    if (need) { asked = true; extra = `\n\n${sourceAnswer(need, autoResearch(need, id))}`; n--; continue; }
     const verdict = (text.match(/^VERDICT\s*:\s*(\S+)/m)?.[1] ?? "AUCUN").toUpperCase().replace(/[^A-Z]/g, "");
     log({ task: id, kind: "oracle", try: n, secs: res.secs, verdict });
     say(`  oracle ${id} (tentative ${n}) : ${verdict} (${res.secs}s)`);
@@ -340,6 +352,7 @@ Définition de fini : ${verif} sortent en VERT.
 4. Si tu as résolu une erreur non évidente : oc-memo add lecon "<symptôme> -> <correctif>".
 5. Rapport final en 3 lignes : « FAIT » ou « BLOQUÉ : <raison> », fichiers touchés, résultat de la vérification.
 Reste dans le périmètre de ${task.id}. Si un nom de fichier du plan contredit une convention du framework, suis la convention (un nom équivalent à la casse, _ ou - près est accepté).
+${NO_WEB()}
 
 ## Déjà fait (ne pas refaire)
 ${done}
@@ -355,12 +368,21 @@ function runTask(tasks, task) {
   const notes = fixVerif(task);
   if (notes.length) task.body = [...task.body, ...notes.map((n) => `(${n})`)];
   let feedback = "", unlocked = [], arbitrated = false;
+  const asked = new Set();
   for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
     if (attempt >= 3 && attempt === ATTEMPTS) {
       shelve(`${task.id} essai ${attempt - 1} (échec)`);
       feedback = `Le travail des essais précédents a été annulé (repars de l'état propre). Il échouait ainsi :\n${feedback}\nPrends une approche plus simple et plus directe.`;
     }
     const res = runAgent(task, attempt, card(tasks, task, attempt, feedback, unlocked), A.build);
+    // Fait externe manquant : recherche par l'agent documentaliste, puis même essai relancé avec la fiche.
+    const need = missingSource(res.report);
+    if (need && !asked.has(need)) {
+      asked.add(need);
+      log({ task: task.id, attempt, secs: res.secs, missingSource: need });
+      feedback = sourceAnswer(need, autoResearch(need, task.id));
+      attempt--; continue;
+    }
     const g = gate(task);
     if (g.ok && isTestTask(task) && !flag("--no-oracle")) {
       const o = oracle(`${task.id}-oracle${attempt}`, `## Mission : contrôler les valeurs attendues de nouveaux tests (tu ne modifies rien)
@@ -445,14 +467,18 @@ function plan() {
     if (!sc.ok) { console.log(formatResults(sc.results)); say("le besoin est incomplet : corrige-le (oc-harness spec peut t'aider ; ou --no-spec-check) avant de planifier."); return false; }
   }
   let feedback = "", critiqued = false;
+  const asked = new Set();
   for (let attempt = 1; attempt <= ATTEMPTS + 1; attempt++) {
     const c = `## Mission : rédiger le plan de construction (essai ${attempt})
 1. Lis AGENTS.md, ${cfg.docs.spec}, puis .harness/planner-format.md (format OBLIGATOIRE).
    Commandes de vérification de ce projet : rapide « ${VERIFY_QUICK} », complète « ${VERIFY_FULL} » ; une ligne verif: contient une commande exacte, jamais un nom de réglage.
 2. Parcours ${(cfg.docs.knowledge ?? []).join(", ") || "les autres documents de docs/"} (titres de sections : grep "^## ").
 3. Écris PLAN.proposition.md avec l'outil write (réécris-le en entier s'il existe). Rien d'autre.
-4. Réponds en 2 lignes : nombre de tâches, première et dernière tâche.${feedback ? `\n\n## Essai précédent refusé — corrige ces points\n${feedback}` : ""}`;
+4. Réponds en 2 lignes : nombre de tâches, première et dernière tâche.
+${NO_WEB()}${feedback ? `\n\n## Essai précédent refusé — corrige ces points\n${feedback}` : ""}`;
     const res = runAgent({ id: "PLAN" }, attempt, c, A.planner, "Rédige PLAN.proposition.md comme décrit dans la section « Mission en cours » de tes instructions.");
+    const need = missingSource(res.report);
+    if (need && !asked.has(need)) { asked.add(need); feedback = sourceAnswer(need, autoResearch(need, "PLAN")); attempt--; continue; }
     const errs = validatePlan(PROPOSAL);
     log({ task: "PLAN", attempt, secs: res.secs, ok: !errs.length, errs: errs.length });
     say(`  planification essai ${attempt} : ${res.secs}s, ${errs.length ? errs.length + " erreur(s) de format" : "format valide"}`);
@@ -490,7 +516,8 @@ function recette(round) {
   const probe = cfg.probe ? `la sonde : ${cfg.probe.usage}` : "les commandes de vérification du projet";
   for (let attempt = 1; attempt <= 2; attempt++) {
     const c = `## Mission : recette du logiciel (tour ${round}) — tu ne modifies pas le code
-1. Lis ${cfg.docs.spec} (exigences), ${(cfg.docs.knowledge ?? []).join(", ") || "la documentation utile"} (une fois chacun), et les tâches faites (grep "^- \\[" PLAN.md).
+1. Lis ${cfg.docs.spec} (exigences), ${[...(cfg.docs.knowledge ?? []), ...sourceFiches()].join(", ") || "la documentation utile"} (une fois chacun), et les tâches faites (grep "^- \\[" PLAN.md).
+   ${NO_WEB(false)}
 2. TESTE LE COMPORTEMENT du logiciel EN MARCHE avec ${probe}.
    Scénarios obligatoires, chacun en une commande :
 ${cfg.recette.scenarios.map((s, i) => `   ${String.fromCharCode(97 + i)}. ${s}`).join("\n")}
@@ -578,6 +605,7 @@ function preflight() {
   for (const c of cfg.setup ?? []) sh(c, { timeout: 10 * 60e3 });
   checkModels();
   for (const t of ["opencode", "git", "node", "oc-memo"]) if (sh(`command -v ${t}`).status !== 0) { say(`pré-vol : ${t} introuvable (PATH). Arrêt.`); process.exit(4); }
+  if (sh("git var GIT_COMMITTER_IDENT").status !== 0) { say("pré-vol : identité git absente, le pilote ne pourrait pas committer (git config --global user.name / user.email). Arrêt."); process.exit(4); }
   for (const p of cfg.preflight ?? []) if (sh(p.cmd, { timeout: 120e3 }).status !== 0) { say(`pré-vol : ${p.name} en échec — ${p.why ?? p.cmd}. Arrêt.`); process.exit(4); }
 }
 function checkModels(roles = Object.keys(MODELS)) {
@@ -596,6 +624,11 @@ function checkModels(roles = Object.keys(MODELS)) {
   }
   if (!urls.length) say("pré-vol : URL du serveur du modèle inconnue, contrôle sauté (règle modelUrl dans .harness/harness.json).");
   say(`modèles : ${[...new Set(Object.entries(SEL).map(([r, m]) => `${r}=${m ?? info.model}`))].join(", ")}`);
+}
+
+process.on("exit", () => { try { reviewReminder(); } catch {} }); // aussi sur arrêt anticipé (tâche bloquée, échec)
+function reviewReminder() {
+  if (toReview.length) say(`fiches de sources écrites pendant ce lancement, à relire : ${toReview.join(", ")} (liste : .harness/a-relire.md)`);
 }
 
 // ================================================================= recherche (agent harness-research)
@@ -678,11 +711,17 @@ function checkNotes(notesFile) {
 async function research() {
   const subject = pos[1];
   if (!subject) { say('usage : oc-harness research "sujet" [--url URL]... [--passes N]'); process.exit(2); }
-  const R = cfg.research, slug = opt("--slug") ?? slugOf(subject);
-  const notes = join(R.work, slug, "notes.md"), fiche = join(R.dir, `${slug}.md`);
-  const urls = argv.flatMap((a, i) => (argv[i - 1] === "--url" ? [a] : []));
-  const max = +(opt("--passes") ?? R.passes);
   checkModels(["research"]);
+  const r = researchCore(subject, { slug: opt("--slug"), urls: argv.flatMap((a, i) => (argv[i - 1] === "--url" ? [a] : [])), passes: opt("--passes") });
+  if (!r.ok) { say(r.reason); process.exit(1); }
+}
+
+/** Recherche complète (exploration, synthèse, gate sources, pages figées). Rend { ok, fiche, summary, reason }. */
+function researchCore(subject, o = {}) {
+  const R = cfg.research, slug = o.slug ?? slugOf(subject);
+  const notes = join(R.work, slug, "notes.md"), fiche = join(R.dir, `${slug}.md`);
+  const urls = o.urls ?? [];
+  const max = +(o.passes ?? R.passes);
   mkdirSync(join(ROOT, R.work, slug), { recursive: true }); mkdirSync(join(ROOT, R.dir), { recursive: true });
   if (!existsSync(join(ROOT, notes))) writeFileSync(join(ROOT, notes), `# Notes : ${subject}\n\n${NOTES_HEAD}\n\n## À creuser\n- tout\n`);
   const turn = (phase, o) => {
@@ -690,10 +729,12 @@ async function research() {
     const session = `ses_harnessresearch${Date.now()}`; // session neuve à chaque passe : le fichier de notes fait le lien
     say(`recherche : ${phase === "explore" ? `exploration ${o.pass}/${max}` : phase === "synth" ? "synthèse" : "correction de la fiche"} (le modèle travaille…)`);
     const t = agentTurn("research", session, "Fais la mission en cours (épinglée).");
-    if (t.error) { say(`erreur du modèle : ${t.error}`); process.exit(1); }
-    log({ task: "RESEARCH", phase, pass: o.pass, session });
+    log({ task: "RESEARCH", phase, pass: o.pass, session, error: t.error ?? undefined });
+    if (t.error) throw new Error(`erreur du modèle : ${t.error}`);
     return t;
   };
+  try { return researchPasses(); } catch (e) { return { ok: false, fiche, reason: String(e.message ?? e) }; }
+  function researchPasses() {
   // 1. Exploration : on s'arrête quand une passe n'ajoute aucun fait vérifié (au moins 2 passes si la 1re en trouve).
   let before = checkNotes(join(ROOT, notes)), feedback = "";
   for (let pass = 1; pass <= max; pass++) {
@@ -709,7 +750,7 @@ async function research() {
   }
   // 2. Synthèse, puis corrections tant que la gate refuse (2 fois au plus).
   const v = checkNotes(join(ROOT, notes));
-  if (!v.ok.length) { say(`aucun fait vérifié dans ${notes} : rien à synthétiser. Relance avec --url vers une page officielle.`); process.exit(1); }
+  if (!v.ok.length) return { ok: false, fiche, reason: `aucun fait vérifié dans ${notes} : rien à synthétiser (relance avec --url vers une page officielle)` };
   turn("synth", { verified: v.ok.join(", "), rejected: v.bad.join(" ; ") });
   let g = gateSources(cfg, ROOT, { files: [join(ROOT, fiche)] });
   for (let k = 1; !g.ok && !g.skip && k <= 2; k++) {
@@ -717,15 +758,41 @@ async function research() {
     turn("fix", { feedback: g.detail });
     g = gateSources(cfg, ROOT, { files: [join(ROOT, fiche)] });
   }
-  if (!existsSync(join(ROOT, fiche))) { say(`la fiche ${fiche} n'a pas été écrite.`); process.exit(1); }
+  if (!existsSync(join(ROOT, fiche))) return { ok: false, fiche, reason: `la fiche ${fiche} n'a pas été écrite` };
   console.log(formatResults([{ name: "sources", status: g.ok ? "ok" : "fail", summary: g.summary, detail: g.detail }]));
-  if (!g.ok) { say(`fiche ${fiche} encore refusée : corrige ces points à la main ou relance oc-harness research.`); process.exit(1); }
+  if (!g.ok) return { ok: false, fiche, reason: `fiche ${fiche} encore refusée par la gate sources (corrige-la à la main ou relance oc-harness research)` };
   // 3. Pages citées figées à côté des fiches : la gate se vérifie ensuite sans cache ni réseau (CI, autre machine).
   const pagesDir = join(ROOT, R.dir, "pages"); mkdirSync(pagesDir, { recursive: true });
   const cited = new Set((parseTable(readFileSync(join(ROOT, fiche), "utf8"), ["id", "source"]) ?? []).map((r) => urlOf(r.source)).filter(Boolean));
   for (const u of cited) { const pg = cachedPage(cfg, ROOT, u); if (pg) { const { file, fromCache, ...keep } = pg; writeFileSync(join(pagesDir, `${cacheKey(u)}.json`), JSON.stringify(keep)); } }
   say(`fiche ${fiche} vérifiée (${g.summary}) ; ${cited.size} page(s) citée(s) figée(s) dans ${R.dir}/pages/. Relis-la, committe-la : les autres agents s'en servent hors ligne.`);
+  return { ok: true, fiche, summary: g.summary };
+  }
 }
+
+// Recherches lancées par le pilote quand un agent écrit « SOURCE MANQUANTE : … » (research.auto). La fiche, vérifiée
+// par la gate sources, sert tout de suite ; l'humain la relit ensuite (liste dans .harness/a-relire.md et en fin de run).
+const autoDone = new Map(), toReview = [];
+function autoResearch(question, from) {
+  const key = question.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\W+/g, " ").trim();
+  if (autoDone.has(key)) return autoDone.get(key);
+  if (cfg.research.auto === false) return { ok: false, reason: "recherche automatique désactivée (research.auto)" };
+  if (autoDone.size >= (cfg.research.autoMax ?? 3)) return { ok: false, reason: `budget de ${cfg.research.autoMax ?? 3} recherche(s) automatique(s) atteint pour ce lancement` };
+  say(`  ${from} : source manquante « ${question} » : recherche par ${A.research}`);
+  const r = researchCore(question, { slug: `auto-${slugOf(question)}`.slice(0, 60) });
+  autoDone.set(key, r);
+  log({ task: from, kind: "auto-research", question, ok: r.ok, fiche: r.fiche, reason: r.reason });
+  if (r.ok) {
+    toReview.push(r.fiche);
+    const f = join(H, "a-relire.md");
+    if (!existsSync(f)) writeFileSync(f, "# Fiches de sources écrites automatiquement, à relire\nRetire une ligne quand la fiche est relue (corrige la fiche si besoin, oc-gate sources la revérifie).\n\n");
+    appendFileSync(f, `- ${r.fiche} — demandée par ${from} le ${new Date().toISOString().slice(0, 10)} : « ${question} »\n`);
+  } else say(`  recherche sans résultat vérifiable : ${r.reason}`);
+  return r;
+}
+const sourceAnswer = (need, r) => r.ok
+  ? `Tu as signalé une source manquante (« ${need} »). Fiche vérifiée écrite : ${r.fiche}. Lis-la, puis fais ta mission ; ne redemande pas cette source.`
+  : `Tu as signalé une source manquante (« ${need} ») ; la recherche n'a rien donné de vérifiable (${r.reason}). Fais au mieux avec les documents existants, sans inventer de valeur ; écris l'hypothèse retenue dans ton rapport.`;
 
 /** L'humain valide un domaine : ses pages comptent désormais comme sources officielles (dans ce projet). */
 function trust() {
@@ -757,7 +824,8 @@ Méthode :
     : "S'il manque une information, pose AU PLUS 3 questions numérotées, courtes, chacune avec des choix proposés (a, b, c), puis arrête-toi : l'humain répondra au message suivant. Écris le document dès que tu sais quoi y mettre (tu peux le compléter au fil des réponses)."}
 3. Calcule chaque résultat attendu chiffré avec oc-calc, jamais de tête.
 4. Après chaque écriture : lance « oc-gate spec-format spec-clarity » et corrige les erreurs de format.
-5. Termine chaque message soit par tes questions, soit par une ligne seule « SPEC PRÊTE » quand le document est écrit et au format.`;
+5. Termine chaque message soit par tes questions, soit par une ligne seule « SPEC PRÊTE » quand le document est écrit et au format.
+6. ${NO_WEB()} (Dans ce cas, n'écris ni questions ni « SPEC PRÊTE ».)`;
 
 /** Un tour d'agent dans une session donnée (reprise d'un tour à l'autre si même id) ; rend le texte du dernier message. */
 function agentTurn(role, session, message) {
@@ -793,6 +861,8 @@ async function spec() {
     const t = agentTurn("spec", session, message);
     if (t.error) { say(`erreur du modèle : ${t.error}`); break; }
     console.log(`\n${t.text.trim()}\n`);
+    const need = missingSource(t.text);
+    if (need && turn < 40) { message = sourceAnswer(need, autoResearch(need, "SPEC")); writeFileSync(TASK, SPEC_MISSION(specFile, notes, auto)); continue; }
     if (/^\s*SPEC PR[ÊE]TE\s*$/m.test(t.text) || auto) {
       const g = runGates(cfg, ROOT, { names: ["spec-format", "spec-clarity"], record: false });
       const fmt = g.results.find((r) => r.name === "spec-format"), clar = g.results.find((r) => r.name === "spec-clarity");
@@ -860,6 +930,7 @@ else if (cmd === "status") {
   const ts = parsePlan();
   for (const t of ts) console.log(`${{ " ": "·", x: "✔", "!": "✘" }[t.state]} ${t.id} ${t.title}`);
   console.log(`${ts.filter((t) => t.state === "x").length}/${ts.length} faites`);
+  if (existsSync(join(H, "a-relire.md"))) { const l = readFileSync(join(H, "a-relire.md"), "utf8").split("\n").filter((x) => x.startsWith("- ")); if (l.length) console.log(`\nFiches de sources à relire (.harness/a-relire.md) :\n${l.join("\n")}`); }
 } else if (cmd === "card") {
   const t = parsePlan().find((x) => x.id === argv[1]);
   if (!t) { console.error("tâche inconnue"); process.exit(2); }

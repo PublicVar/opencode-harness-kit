@@ -34,7 +34,7 @@ const SECRET_READ = [
 const BASE_PROTECT: Array<[RegExp, string]> = [
   [/^\.opencode\//, "configuration et plugins opencode du projet (plan de contrôle)"],
   [/(^|\/)\.git\//, "dépôt git"],
-  [/^\.harness\/(task\.md|logs\/|runs\/|unlocked\.json|harness\.json|planner-format\.md)/, "fichiers du pilote harness"],
+  [/^\.harness\/(task\.md|logs\/|runs\/|unlocked\.json|harness\.json|planner-format\.md|a-relire\.md)/, "fichiers du pilote harness"],
   [/^\.harness\/memory\//, "la mémoire s'écrit uniquement via oc-memo add (validation, dédoublonnage)"],
   [/^\.harness\/(metrics|out)\//, "mesures des gates (référence des compteurs de tests) : tenues par oc-gate et le pilote"],
   [/^\.harness\/cache\//, "pages lues par oc-fetch : preuve des citations, tenue par oc-fetch seul"],
@@ -167,13 +167,14 @@ export default {
     }
     // Lecture web : réservée à l'agent documentaliste, qui n'a en retour que des commandes de lecture.
     const RESEARCH_AGENT = cfg.agents?.research ?? "harness-research";
+    const NEED_SOURCE = `Les règles externes vérifiées sont dans ${cfg.research?.dir ?? "docs/sources"}/ : lis-les. S'il manque un fait, écris une ligne seule « SOURCE MANQUANTE : <question précise> » et arrête-toi : le pilote fait faire la recherche puis te relance.`;
     const RESEARCH_SHELL = /^(oc-fetch|oc-calc|oc-gate\s+sources|ls|head|tail|cat|grep|rtk\s+grep|wc|sort|uniq|echo|sed\s+-n)(\s|$)/;
     function checkShell(cmd: string, agent?: string): Verdict {
       if (typeof cmd !== "string" || !cmd.trim()) return OK;
       if (agent === RESEARCH_AGENT) {
         for (const seg of segments(cmd)) if (!RESEARCH_SHELL.test(seg)) return no(`« ${seg.slice(0, 60)} » refusé : le documentaliste n'a que oc-fetch, oc-calc, oc-gate sources et des lectures.`);
       } else if (segments(cmd).some((seg) => /^oc-fetch\b/.test(seg)) && String(agent ?? "").startsWith("harness-")) {
-        return no("oc-fetch est réservé à l'agent harness-research : utilise les fiches validées de docs/sources/.");
+        return no(`oc-fetch est réservé à l'agent ${RESEARCH_AGENT}. ${NEED_SOURCE}`);
       }
       if (cmd.length > 2000) return no("commande trop longue : écris un fichier avec l'outil write plutôt qu'un heredoc.");
       if (/<<\s*['"]?\w+/.test(cmd)) return no("heredoc interdit : utilise l'outil write pour créer un fichier.");
@@ -206,7 +207,7 @@ export default {
     function evaluate(tool: string, input: any, agent?: string): Verdict {
       if (tool === "shell" || tool === "bash") return checkShell(input?.command, agent);
       if (/^(webfetch|websearch|codesearch)$/.test(tool) && String(agent ?? "").startsWith("harness-"))
-        return no("accès web direct interdit aux agents du harness : la recherche passe par oc-harness research (oc-fetch, citations vérifiées).");
+        return no(`accès web direct interdit aux agents du harness. ${NEED_SOURCE}`);
       for (const [p, mode] of toolPaths(tool, input)) { const v = checkPath(p, mode); if (!v.ok) return v; }
       const text = [input?.content, input?.newString, input?.patchText].filter((x) => typeof x === "string").join("\n");
       if (MASK_MARKER.test(text)) return no("ce contenu est un marqueur de masquage du harness, pas du code (recopié d'un ancien appel). Relis le fichier avec read, puis écris le contenu COMPLET et réel.");

@@ -213,3 +213,44 @@ describe("garde-fou : redirections", () => {
     expect(await why("sed -i 's/a/b/' docs/sources/a.md")).toContain("le documentaliste n'a que");
   });
 });
+
+describe("SOURCE MANQUANTE (pilote, faux opencode)", () => {
+  test("le constructeur demande une source : recherche automatique, même essai relancé avec la fiche, fiche à relire", () => {
+    const root = project({ preset: "generic", verify: { full: "true", quick: "true" }, research: { allowPrivate: true, trusted: ["127.0.0.1"] }, models: { default: "local/m" } },
+      { "PLAN.md": "# Plan\n\n- [ ] T01 Écrire le seuil\n  fichiers: src/seuil.txt\n  verif: `true`\n", ".gitignore": ".harness/logs/\n.harness/runs/\n.harness/out/\n.harness/cache/\n.harness/research/\n.harness/task.md\n" });
+    expect(fetchCli(root, `http://127.0.0.1:${port}/bareme`).status).toBe(0);
+    sh(root, "git -c user.email=t@t -c user.name=t add -A && git -c user.email=t@t -c user.name=t commit -qm cache");
+    const U = `http://127.0.0.1:${port}/bareme`;
+    const ROW = `| Seuil de décote | 1 982 € | ${U} §1.2 | Le seuil de la décote est de 1 982 € pour un célibataire. |`;
+    const bin = mkdtempSync(join(tmpdir(), "hk-fakeoc-"));
+    writeFileSync(join(bin, "opencode"), `#!/usr/bin/env node
+const fs = require("fs"), a = process.argv.slice(2), log = ${JSON.stringify(join(bin, "calls.log"))};
+if (a[0] === "debug") { console.log(JSON.stringify({ model: { providerID: "local", model: "m" }, providers: { local: { settings: { baseURL: "http://127.0.0.1:${port}/v1" } } } })); process.exit(0); }
+if (a[0] === "models") { console.log("local/m"); process.exit(0); }
+const agent = a[a.indexOf("--agent") + 1], task = fs.readFileSync(".harness/task.md", "utf8");
+fs.appendFileSync(log, JSON.stringify({ agent, task }) + "\\n");
+const say = (t) => console.log(JSON.stringify({ type: "text", part: { text: t, messageID: "m" } }));
+if (agent === "harness-research") {
+  const head = "| Id | Fait | Valeur | Source | Citation exacte |\\n|---|---|---|---|---|\\n";
+  if (task.includes("(exploration)")) { const f = task.match(/Notes de travail : (\\S+)/)[1]; fs.writeFileSync(f, "# Notes\\n\\n" + head + ${JSON.stringify(ROW)}.replace("| Seuil", "| N1! | Seuil") + "\\n\\n## À creuser\\n- rien\\n"); }
+  else { const f = task.match(/et écris la fiche (\\S+),/)[1]; fs.writeFileSync(f, "# Sources\\n## Faits\\n" + head + ${JSON.stringify(ROW)}.replace("| Seuil", "| F1 | Seuil") + "\\n"); }
+  say("FICHE PRÊTE");
+} else if (!task.includes("Fiche vérifiée écrite")) say("BLOQUÉ\\nSOURCE MANQUANTE : seuil de la décote 2026 pour un célibataire");
+else { fs.mkdirSync("src", { recursive: true }); fs.writeFileSync("src/seuil.txt", "1982\\n"); say("FAIT"); }
+`, { mode: 0o755 });
+    const r = spawnSync("node", [join(BIN, "oc-harness"), "run"], { cwd: root, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${BIN}:${process.env.PATH}`, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
+    const calls = readFileSync(join(bin, "calls.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    expect(calls.map((c) => c.agent)).toEqual(["harness-build", "harness-research", "harness-research", "harness-research", "harness-build"]);
+    expect(calls[0].task).toContain("SOURCE MANQUANTE : <question précise>");          // la règle est dans la carte
+    const fiche = "docs/sources/auto-seuil-de-la-decote-2026-pour-un-celibataire.md";
+    expect(calls[4].task).toContain(`Fiche vérifiée écrite : ${fiche}`);
+    expect(calls[4].task).toContain(`essai 1/`);                                         // la recherche ne coûte pas d'essai
+    expect(calls[4].task).toContain(`externes vérifiés (citations exactes, sources officielles) : ${fiche}`);
+    expect(r.stdout).toContain("T01 : source manquante « seuil de la décote 2026 pour un célibataire » : recherche par harness-research");
+    expect(r.stdout).toContain(`fiches de sources écrites pendant ce lancement, à relire : ${fiche}`);
+    expect(readFileSync(join(root, ".harness", "a-relire.md"), "utf8")).toContain(`- ${fiche} — demandée par T01`);
+    expect(sh(root, "git log --format=%s -1").stdout.trim()).toStartWith("T01: Écrire le seuil");
+    expect(sh(root, `git ls-files ${fiche} docs/sources/pages`).stdout.trim().split("\n").length).toBe(2); // fiche et page figée committées
+    expect(spawnSync("node", [join(BIN, "oc-harness"), "status"], { cwd: root, encoding: "utf8" }).stdout).toContain("Fiches de sources à relire");
+  }, 60000);
+});
