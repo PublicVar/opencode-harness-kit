@@ -33,7 +33,7 @@ import { fileURLToPath } from "node:url";
 const LIB = join(dirname(fileURLToPath(import.meta.url)), "..", "lib");
 const { KIT_HOME, loadConfig, projectRoot, rx } = await import(join(LIB, "config.mjs"));
 const { gateSources, recordBaseline, runGates, formatResults } = await import(join(LIB, "gates.mjs"));
-const { cacheKey, cachedPage, hostOf, numbers, parseTable, quoteInPage, trustOf, urlOf } = await import(join(LIB, "web.mjs"));
+const { cacheKey, cachedPage, ficheAnswer, hostOf, numbers, parseTable, quoteInPage, trustOf, urlOf } = await import(join(LIB, "web.mjs"));
 const { describeModel, knownModels, modelProblems, opencodeInfo, resolveModels, roleOf } = await import(join(LIB, "models.mjs"));
 
 const argv = process.argv.slice(2);
@@ -272,19 +272,26 @@ function gate(task) {
 }
 
 // ================================================================= opencode
-function runAgent(task, attempt, cardText, agent, prompt) {
+/** Un essai d'agent. Session neuve, sauf `resume` (id de session) : la conversation reprend là où elle s'était
+ *  arrêtée (pause sur SOURCE MANQUANTE, qui n'est pas un échec). Rend aussi l'id de session et l'erreur éventuelle. */
+function runAgent(task, attempt, cardText, agent, prompt, resume = null) {
   writeFileSync(TASK, cardText);
-  const out = join(RUNS, `${task.id}-essai${attempt}.jsonl`);
+  const out = join(RUNS, `${task.id}-essai${attempt}${resume ? "-reprise" : ""}.jsonl`);
   prompt ??= `Réalise la tâche ${task.id} décrite dans la section « Mission en cours » de tes instructions. Suis la méthode imposée et termine par le rapport en 3 lignes.`;
   const t0 = Date.now();
   const model = MODELS[roleOf(cfg, agent)] ?? null;
   usedModels.add(model ?? defaultModel ?? "modèle par défaut d'opencode");
-  const r = spawnSync("opencode", ["run", "--standalone", "--agent", agent, ...(model ? ["--model", model] : []), "--title", `harness ${task.id} essai ${attempt}`, "--format", "json", prompt],
+  const r = spawnSync("opencode", ["run", "--standalone", "--agent", agent, ...(resume ? ["--session", resume] : []), ...(model ? ["--model", model] : []), "--title", `harness ${task.id} essai ${attempt}`, "--format", "json", prompt],
     { cwd: ROOT, encoding: "utf8", timeout: TIMEOUT_MIN * 60e3, maxBuffer: 256 << 20, env: { ...process.env, HARNESS_TASK: TASK } });
   writeFileSync(out, (r.stdout ?? "") + (r.stderr ? `\n#STDERR\n${r.stderr}` : ""));
-  let report = "";
-  for (const l of (r.stdout ?? "").split("\n")) { try { const ev = JSON.parse(l); const t = ev?.text ?? ev?.part?.text; if (typeof t === "string" && t.trim()) report = t; } catch {} }
-  return { secs: Math.round((Date.now() - t0) / 1000), timedOut: r.error?.code === "ETIMEDOUT", report: tail(report, 6), model };
+  let report = "", session = null, error = null;
+  for (const l of (r.stdout ?? "").split("\n")) {
+    let ev; try { ev = JSON.parse(l); } catch { continue; }
+    const t = ev?.text ?? ev?.part?.text; if (typeof t === "string" && t.trim()) report = t;
+    if (typeof ev?.sessionID === "string" && ev.sessionID.startsWith("ses")) session ??= ev.sessionID;
+    if (ev?.type === "error") error = ev.error?.message ?? "erreur inconnue";
+  }
+  return { secs: Math.round((Date.now() - t0) / 1000), timedOut: r.error?.code === "ETIMEDOUT", report: tail(report, 6), text: report, model, session, error, status: r.status };
 }
 
 // ================================================================= oracle
@@ -300,7 +307,7 @@ function oracle(id, mission) {
     const res = runAgent({ id }, n, mission + ORACLE_METHOD + `\n- ${NO_WEB()}` + extra + (n > 1 ? "\n\nATTENTION : ta tentative précédente n'a produit aucun verdict. Écris .harness/verdict.md en priorité." : ""),
       A.oracle, "Rends ton verdict comme décrit dans la section « Mission en cours » de tes instructions.");
     const text = existsSync(VERDICT) ? readFileSync(VERDICT, "utf8").trim() : "";
-    const need = !asked && missingSource(`${res.report}\n${text}`);
+    const need = !asked && missingSource(`${res.text}\n${text}`);
     if (need) { asked = true; extra = `\n\n${sourceAnswer(need, autoResearch(need, id))}`; n--; continue; }
     const verdict = (text.match(/^VERDICT\s*:\s*(\S+)/m)?.[1] ?? "AUCUN").toUpperCase().replace(/[^A-Z]/g, "");
     log({ task: id, kind: "oracle", try: n, secs: res.secs, verdict });
@@ -367,20 +374,34 @@ function runTask(tasks, task) {
   say(`${task.id} — ${task.title}`);
   const notes = fixVerif(task);
   if (notes.length) task.body = [...task.body, ...notes.map((n) => `(${n})`)];
-  let feedback = "", unlocked = [], arbitrated = false;
+  let feedback = "", unlocked = [], arbitrated = false, paused = null;
   const asked = new Set();
   for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
     if (attempt >= 3 && attempt === ATTEMPTS) {
       shelve(`${task.id} essai ${attempt - 1} (échec)`);
       feedback = `Le travail des essais précédents a été annulé (repars de l'état propre). Il échouait ainsi :\n${feedback}\nPrends une approche plus simple et plus directe.`;
     }
-    const res = runAgent(task, attempt, card(tasks, task, attempt, feedback, unlocked), A.build);
-    // Fait externe manquant : recherche par l'agent documentaliste, puis même essai relancé avec la fiche.
-    const need = missingSource(res.report);
+    let res;
+    if (paused) {
+      // Reprise après une pause SOURCE MANQUANTE : même conversation (contexte et lectures gardés, cache du serveur
+      // réutilisé). Si la reprise échoue, session neuve avec l'état du travail déjà fait.
+      res = runAgent(task, attempt, card(tasks, task, attempt, paused.answer, unlocked), A.build,
+        `${paused.answer}\nTon travail déjà fait est conservé tel quel : continue la tâche ${task.id} là où tu t'es arrêté, sans refaire ce qui est fait, et termine par le rapport en 3 lignes.`, paused.session);
+      const resumed = !res.error && res.status === 0 && res.session === paused.session && !!res.report;
+      log({ task: task.id, attempt, kind: "reprise", session: paused.session, ok: resumed, secs: res.secs, error: res.error ?? undefined });
+      if (!resumed) {
+        say(`  reprise de la session impossible (${res.error ?? "pas de réponse"}) : session neuve avec l'état du travail`);
+        res = runAgent(task, attempt, card(tasks, task, attempt, `${paused.answer}\n\n${workState(paused.report)}`, unlocked), A.build);
+      }
+      paused = null;
+    } else res = runAgent(task, attempt, card(tasks, task, attempt, feedback, unlocked), A.build);
+    // Fait externe manquant : recherche par l'agent documentaliste, puis reprise de la même conversation avec la fiche.
+    const need = missingSource(res.text); // tout le dernier message : la demande précède souvent le rapport final
     if (need && !asked.has(need)) {
       asked.add(need);
-      log({ task: task.id, attempt, secs: res.secs, missingSource: need });
-      feedback = sourceAnswer(need, autoResearch(need, task.id));
+      log({ task: task.id, attempt, secs: res.secs, missingSource: need, session: res.session });
+      paused = { session: res.session, report: tail(res.text, 12), answer: sourceAnswer(need, autoResearch(need, task.id)) };
+      if (!paused.session) { feedback = `${paused.answer}\n\n${workState(res.report)}`; paused = null; }
       attempt--; continue;
     }
     const g = gate(task);
@@ -477,7 +498,7 @@ function plan() {
 4. Réponds en 2 lignes : nombre de tâches, première et dernière tâche.
 ${NO_WEB()}${feedback ? `\n\n## Essai précédent refusé — corrige ces points\n${feedback}` : ""}`;
     const res = runAgent({ id: "PLAN" }, attempt, c, A.planner, "Rédige PLAN.proposition.md comme décrit dans la section « Mission en cours » de tes instructions.");
-    const need = missingSource(res.report);
+    const need = missingSource(res.text);
     if (need && !asked.has(need)) { asked.add(need); feedback = sourceAnswer(need, autoResearch(need, "PLAN")); attempt--; continue; }
     const errs = validatePlan(PROPOSAL);
     log({ task: "PLAN", attempt, secs: res.secs, ok: !errs.length, errs: errs.length });
@@ -660,14 +681,17 @@ ${RESEARCH_RULES}
 Termine par une ligne seule « NOTES À JOUR ».`,
   synth: (o) => `## Mission : recherche documentaire, synthèse
 Sujet : ${o.subject}
-Lis ${o.notes} (tes notes ; elles sont complètes) et écris la fiche ${o.fiche}, courte, au format exact :
+Lis ${o.notes} (tes notes ; elles sont complètes) et écris la fiche ${o.fiche}, courte, au format exact.
+N'écris AUCUNE autre fiche.
 
 # Sources : ${o.subject}
 ## Faits
 ${NOTES_HEAD}
-## Écartés
+${o.question ? `## Réponse
+- F2 (les faits ci-dessus qui répondent à la question, par leur Id), ou « - NON TROUVÉE : raison » si aucun fait vérifié n'y répond
+` : ""}## Écartés
 - N4 : raison (doublon de N1, source secondaire sans équivalent officiel, hors sujet…)
-
+${o.question ? `\nCette fiche répond à une question posée par un autre agent : « ${o.subject} ». Ne cite en Réponse qu'un fait dont la valeur répond exactement à la question.\n` : ""}
 - Faits : F1, F2… Reprends les faits des notes vérifiés ci-dessous ; fusionne les doublons ; garde la source officielle.
 - Ne change JAMAIS une citation ni une valeur : copie-les depuis les notes. Tu peux raccourcir le libellé « Fait ».
 - Chaque fait important des notes (Id avec « ! ») est repris, ou listé dans « ## Écartés » avec sa raison.
@@ -751,12 +775,23 @@ function researchCore(subject, o = {}) {
   // 2. Synthèse, puis corrections tant que la gate refuse (2 fois au plus).
   const v = checkNotes(join(ROOT, notes));
   if (!v.ok.length) return { ok: false, fiche, reason: `aucun fait vérifié dans ${notes} : rien à synthétiser (relance avec --url vers une page officielle)` };
-  turn("synth", { verified: v.ok.join(", "), rejected: v.bad.join(" ; ") });
+  const fichesBefore = new Set(sourceFiches());
+  turn("synth", { verified: v.ok.join(", "), rejected: v.bad.join(" ; "), question: o.question });
   let g = gateSources(cfg, ROOT, { files: [join(ROOT, fiche)] });
   for (let k = 1; !g.ok && !g.skip && k <= 2; k++) {
     say(`fiche refusée par la gate sources : correction demandée (${k}/2)`);
     turn("fix", { feedback: g.detail });
     g = gateSources(cfg, ROOT, { files: [join(ROOT, fiche)] });
+  }
+  // Fiches écrites en plus de celle demandée : vérifiées ; refusées, elles quittent docs/sources (rangées avec les notes).
+  const extras = [];
+  for (const f of sourceFiches().filter((f) => f !== fiche && !fichesBefore.has(f))) {
+    const ge = gateSources(cfg, ROOT, { files: [join(ROOT, f)] });
+    if (ge.ok) { extras.push(f); continue; }
+    const dest = join(R.work, slug, "fiches-refusees", f.split("/").pop());
+    mkdirSync(join(ROOT, dirname(dest)), { recursive: true });
+    writeFileSync(join(ROOT, dest), readFileSync(join(ROOT, f))); sh(`rm -f ${q(join(ROOT, f))}`);
+    say(`  fiche non demandée ${f} refusée par la gate sources : retirée (copie dans ${dest})`);
   }
   if (!existsSync(join(ROOT, fiche))) return { ok: false, fiche, reason: `la fiche ${fiche} n'a pas été écrite` };
   console.log(formatResults([{ name: "sources", status: g.ok ? "ok" : "fail", summary: g.summary, detail: g.detail }]));
@@ -766,7 +801,12 @@ function researchCore(subject, o = {}) {
   const cited = new Set((parseTable(readFileSync(join(ROOT, fiche), "utf8"), ["id", "source"]) ?? []).map((r) => urlOf(r.source)).filter(Boolean));
   for (const u of cited) { const pg = cachedPage(cfg, ROOT, u); if (pg) { const { file, fromCache, ...keep } = pg; writeFileSync(join(pagesDir, `${cacheKey(u)}.json`), JSON.stringify(keep)); } }
   say(`fiche ${fiche} vérifiée (${g.summary}) ; ${cited.size} page(s) citée(s) figée(s) dans ${R.dir}/pages/. Relis-la, committe-la : les autres agents s'en servent hors ligne.`);
-  return { ok: true, fiche, summary: g.summary };
+  if (o.question) {
+    const ans = ficheAnswer(readFileSync(join(ROOT, fiche), "utf8"));
+    if (!ans.ids.length) return { ok: false, fiche, extras, partial: true, reason: `aucun fait vérifié ne répond à la question (fiche ${fiche} : ${ans.present ? "« NON TROUVÉE »" : "pas de section Réponse"})` };
+    return { ok: true, fiche, extras, summary: g.summary, answer: ans.ids };
+  }
+  return { ok: true, fiche, extras, summary: g.summary };
   }
 }
 
@@ -779,19 +819,25 @@ function autoResearch(question, from) {
   if (cfg.research.auto === false) return { ok: false, reason: "recherche automatique désactivée (research.auto)" };
   if (autoDone.size >= (cfg.research.autoMax ?? 3)) return { ok: false, reason: `budget de ${cfg.research.autoMax ?? 3} recherche(s) automatique(s) atteint pour ce lancement` };
   say(`  ${from} : source manquante « ${question} » : recherche par ${A.research}`);
-  const r = researchCore(question, { slug: `auto-${slugOf(question)}`.slice(0, 60) });
+  const r = researchCore(question, { slug: `auto-${slugOf(question)}`.slice(0, 60), question: true });
   autoDone.set(key, r);
   log({ task: from, kind: "auto-research", question, ok: r.ok, fiche: r.fiche, reason: r.reason });
-  if (r.ok) {
-    toReview.push(r.fiche);
+  if (r.ok || r.partial) {
+    toReview.push(r.fiche, ...(r.extras ?? []));
     const f = join(H, "a-relire.md");
     if (!existsSync(f)) writeFileSync(f, "# Fiches de sources écrites automatiquement, à relire\nRetire une ligne quand la fiche est relue (corrige la fiche si besoin, oc-gate sources la revérifie).\n\n");
-    appendFileSync(f, `- ${r.fiche} — demandée par ${from} le ${new Date().toISOString().slice(0, 10)} : « ${question} »\n`);
+    appendFileSync(f, `- ${r.fiche} — demandée par ${from} le ${new Date().toISOString().slice(0, 10)}${r.ok ? "" : " (SANS RÉPONSE vérifiée)"} : « ${question} »\n`);
+    for (const x of r.extras ?? []) appendFileSync(f, `- ${x} — écrite en plus pendant la même recherche\n`);
   } else say(`  recherche sans résultat vérifiable : ${r.reason}`);
   return r;
 }
+/** État du travail d'une tâche interrompue, pour une session neuve : fichiers déjà touchés et dernier rapport. */
+const workState = (report) => {
+  const files = git("status --porcelain --untracked-files=all").stdout.split("\n").filter(Boolean).map((l) => l.slice(3).trim()).filter((f) => !f.startsWith(".harness/")).slice(0, 25);
+  return `Ton travail avant la pause est CONSERVÉ (ne le refais pas, relis seulement ce qui te sert) :\n${files.length ? files.map((f) => `- ${f}`).join("\n") : "- (aucun fichier modifié)"}\nTon rapport au moment de la pause :\n${report || "(aucun)"}\nContinue la tâche là où tu t'es arrêté.`;
+};
 const sourceAnswer = (need, r) => r.ok
-  ? `Tu as signalé une source manquante (« ${need} »). Fiche vérifiée écrite : ${r.fiche}. Lis-la, puis fais ta mission ; ne redemande pas cette source.`
+  ? `Tu as signalé une source manquante (« ${need} »). Fiche vérifiée écrite : ${r.fiche} ; sa section « Réponse » donne le(s) fait(s) ${r.answer?.join(", ") ?? ""}. Lis-la, puis fais ta mission ; ne redemande pas cette source.`
   : `Tu as signalé une source manquante (« ${need} ») ; la recherche n'a rien donné de vérifiable (${r.reason}). Fais au mieux avec les documents existants, sans inventer de valeur ; écris l'hypothèse retenue dans ton rapport.`;
 
 /** L'humain valide un domaine : ses pages comptent désormais comme sources officielles (dans ce projet). */

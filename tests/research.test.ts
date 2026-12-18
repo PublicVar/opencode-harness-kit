@@ -215,7 +215,8 @@ describe("garde-fou : redirections", () => {
 });
 
 describe("SOURCE MANQUANTE (pilote, faux opencode)", () => {
-  test("le constructeur demande une source : recherche automatique, même essai relancé avec la fiche, fiche à relire", () => {
+  /** Lance le pilote sur une tâche dont le constructeur fait une pause SOURCE MANQUANTE. mode : façon dont la reprise se passe. */
+  function scenario(mode: "reprise" | "reprise-echoue" | "sans-session" | "sans-reponse") {
     const root = project({ preset: "generic", verify: { full: "true", quick: "true" }, research: { allowPrivate: true, trusted: ["127.0.0.1"] }, models: { default: "local/m" } },
       { "PLAN.md": "# Plan\n\n- [ ] T01 Écrire le seuil\n  fichiers: src/seuil.txt\n  verif: `true`\n", ".gitignore": ".harness/logs/\n.harness/runs/\n.harness/out/\n.harness/cache/\n.harness/research/\n.harness/task.md\n" });
     expect(fetchCli(root, `http://127.0.0.1:${port}/bareme`).status).toBe(0);
@@ -224,33 +225,96 @@ describe("SOURCE MANQUANTE (pilote, faux opencode)", () => {
     const ROW = `| Seuil de décote | 1 982 € | ${U} §1.2 | Le seuil de la décote est de 1 982 € pour un célibataire. |`;
     const bin = mkdtempSync(join(tmpdir(), "hk-fakeoc-"));
     writeFileSync(join(bin, "opencode"), `#!/usr/bin/env node
-const fs = require("fs"), a = process.argv.slice(2), log = ${JSON.stringify(join(bin, "calls.log"))};
+const fs = require("fs"), a = process.argv.slice(2), log = ${JSON.stringify(join(bin, "calls.log"))}, MODE = ${JSON.stringify(mode)};
 if (a[0] === "debug") { console.log(JSON.stringify({ model: { providerID: "local", model: "m" }, providers: { local: { settings: { baseURL: "http://127.0.0.1:${port}/v1" } } } })); process.exit(0); }
 if (a[0] === "models") { console.log("local/m"); process.exit(0); }
 const agent = a[a.indexOf("--agent") + 1], task = fs.readFileSync(".harness/task.md", "utf8");
-fs.appendFileSync(log, JSON.stringify({ agent, task }) + "\\n");
-const say = (t) => console.log(JSON.stringify({ type: "text", part: { text: t, messageID: "m" } }));
+const resume = a.includes("--session") ? a[a.indexOf("--session") + 1] : null, prompt = a.at(-1);
+fs.appendFileSync(log, JSON.stringify({ agent, task, resume, prompt }) + "\\n");
+const sid = MODE === "sans-session" ? undefined : (resume ?? "ses_fake" + Date.now());
+const say = (t) => console.log(JSON.stringify({ type: "text", sessionID: sid, part: { text: t, messageID: "m" } }));
 if (agent === "harness-research") {
   const head = "| Id | Fait | Valeur | Source | Citation exacte |\\n|---|---|---|---|---|\\n";
   if (task.includes("(exploration)")) { const f = task.match(/Notes de travail : (\\S+)/)[1]; fs.writeFileSync(f, "# Notes\\n\\n" + head + ${JSON.stringify(ROW)}.replace("| Seuil", "| N1! | Seuil") + "\\n\\n## À creuser\\n- rien\\n"); }
-  else { const f = task.match(/et écris la fiche (\\S+),/)[1]; fs.writeFileSync(f, "# Sources\\n## Faits\\n" + head + ${JSON.stringify(ROW)}.replace("| Seuil", "| F1 | Seuil") + "\\n"); }
+  else {
+    const f = task.match(/et écris la fiche (\\S+),/)[1];
+    const answer = !task.includes("## Réponse") ? "" : MODE === "sans-reponse" ? "## Réponse\\n- NON TROUVÉE : aucun fait ne donne ce seuil\\n" : "## Réponse\\n- F1\\n";
+    fs.writeFileSync(f, "# Sources\\n## Faits\\n" + head + ${JSON.stringify(ROW)}.replace("| Seuil", "| F1 | Seuil") + "\\n" + answer);
+    fs.writeFileSync("docs/sources/en-plus.md", "# Sources\\n## Faits\\n" + head + "| F1 | Inventé | 42 € | ${U} | une phrase qui n'existe pas dans la page |\\n");
+  }
   say("FICHE PRÊTE");
-} else if (!task.includes("Fiche vérifiée écrite")) say("BLOQUÉ\\nSOURCE MANQUANTE : seuil de la décote 2026 pour un célibataire");
-else { fs.mkdirSync("src", { recursive: true }); fs.writeFileSync("src/seuil.txt", "1982\\n"); say("FAIT"); }
+} else if (resume && MODE === "reprise-echoue") { console.log(JSON.stringify({ type: "error", sessionID: resume, error: { message: "session introuvable" } })); process.exit(1); }
+else if (!resume && !task.includes("Fiche vérifiée écrite")) { fs.mkdirSync("src", { recursive: true }); fs.writeFileSync("src/debut.txt", "travail commencé\\n"); say("Je m'arrête.\\n\\nSOURCE MANQUANTE : seuil de la décote 2026 pour un célibataire\\n\\nRapport :\\n1. BLOQUÉ : fait externe manquant\\n2. Fichiers touchés : src/debut.txt\\n3. Vérification : non lancée\\n4. Relance après la fiche\\n5. fin\\n6. fin"); }
+else { fs.writeFileSync("src/seuil.txt", "1982\\n"); say("FAIT"); }
 `, { mode: 0o755 });
     const r = spawnSync("node", [join(BIN, "oc-harness"), "run"], { cwd: root, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${BIN}:${process.env.PATH}`, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
+    if (!existsSync(join(bin, "calls.log"))) throw new Error(r.stdout + r.stderr);
     const calls = readFileSync(join(bin, "calls.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    return { root, r, calls, fiche: "docs/sources/auto-seuil-de-la-decote-2026-pour-un-celibataire.md" };
+  }
+
+  test("pause, recherche automatique, reprise de la MÊME conversation ; fiche à relire, travail commencé conservé", () => {
+    const { root, r, calls, fiche } = scenario("reprise");
     expect(calls.map((c) => c.agent)).toEqual(["harness-build", "harness-research", "harness-research", "harness-research", "harness-build"]);
     expect(calls[0].task).toContain("SOURCE MANQUANTE : <question précise>");          // la règle est dans la carte
-    const fiche = "docs/sources/auto-seuil-de-la-decote-2026-pour-un-celibataire.md";
-    expect(calls[4].task).toContain(`Fiche vérifiée écrite : ${fiche}`);
-    expect(calls[4].task).toContain(`essai 1/`);                                         // la recherche ne coûte pas d'essai
-    expect(calls[4].task).toContain(`externes vérifiés (citations exactes, sources officielles) : ${fiche}`);
+    const first = calls[0], last = calls[4];
+    expect(first.resume).toBeNull();
+    expect(last.resume).toStartWith("ses_fake");                                        // même session que la pause
+    expect(last.prompt).toContain(`Fiche vérifiée écrite : ${fiche} ; sa section « Réponse » donne le(s) fait(s) F1`);
+    expect(r.stdout).toContain("fiche non demandée docs/sources/en-plus.md refusée par la gate sources : retirée");
+    expect(existsSync(join(root, "docs", "sources", "en-plus.md"))).toBe(false);
+    expect(last.prompt).toContain("continue la tâche T01 là où tu t'es arrêté");
+    expect(last.task).toContain(`externes vérifiés (citations exactes, sources officielles) : ${fiche}`);
+    expect(last.task).toContain("essai 1/");                                             // la pause ne coûte pas d'essai
     expect(r.stdout).toContain("T01 : source manquante « seuil de la décote 2026 pour un célibataire » : recherche par harness-research");
     expect(r.stdout).toContain(`fiches de sources écrites pendant ce lancement, à relire : ${fiche}`);
     expect(readFileSync(join(root, ".harness", "a-relire.md"), "utf8")).toContain(`- ${fiche} — demandée par T01`);
     expect(sh(root, "git log --format=%s -1").stdout.trim()).toStartWith("T01: Écrire le seuil");
-    expect(sh(root, `git ls-files ${fiche} docs/sources/pages`).stdout.trim().split("\n").length).toBe(2); // fiche et page figée committées
+    expect(sh(root, `git ls-files ${fiche} docs/sources/pages src/debut.txt`).stdout.trim().split("\n").length).toBe(3);
     expect(spawnSync("node", [join(BIN, "oc-harness"), "status"], { cwd: root, encoding: "utf8" }).stdout).toContain("Fiches de sources à relire");
   }, 60000);
+
+  test("reprise impossible : session neuve qui reçoit les fichiers déjà faits et le rapport de la pause", () => {
+    const { r, calls } = scenario("reprise-echoue");
+    expect(calls.map((c) => c.agent).slice(-2)).toEqual(["harness-build", "harness-build"]);
+    const [failed, fresh] = calls.slice(-2);
+    expect(failed.resume).toStartWith("ses_fake"); expect(fresh.resume).toBeNull();
+    expect(r.stdout).toContain("reprise de la session impossible (session introuvable)");
+    expect(fresh.task).toContain("Ton travail avant la pause est CONSERVÉ");
+    expect(fresh.task).toContain("- src/debut.txt");
+    expect(fresh.task).toContain("SOURCE MANQUANTE : seuil de la décote");               // son rapport au moment de la pause
+    expect(r.stdout).toContain("porte VERTE");
+  }, 60000);
+
+  test("pas d'id de session dans la sortie : session neuve directement, avec l'état du travail", () => {
+    const { calls, r } = scenario("sans-session");
+    const last = calls.at(-1);
+    expect(last.resume).toBeNull();
+    expect(last.task).toContain("- src/debut.txt");
+    expect(r.stdout).not.toContain("reprise de la session impossible");
+  }, 60000);
+
+  test("fiche sans réponse vérifiée (« NON TROUVÉE ») : l'agent reprend sans valeur inventée ; fiche signalée à relire", () => {
+    const { root, calls } = scenario("sans-reponse");
+    expect(calls.at(-1).prompt).toContain("la recherche n'a rien donné de vérifiable (aucun fait vérifié ne répond à la question");
+    expect(calls.at(-1).prompt).toContain("sans inventer de valeur");
+    expect(readFileSync(join(root, ".harness", "a-relire.md"), "utf8")).toContain("(SANS RÉPONSE vérifiée)");
+  }, 60000);
+});
+
+describe("notes de travail réservées au documentaliste", () => {
+  test("lecture des notes et du cache refusée aux autres agents du harness, permise au documentaliste", async () => {
+    const root = project({ preset: "generic" });
+    const hooks: Record<string, Function> = {};
+    await guard.setup({ location: { directory: root }, permission: { hook: async (n: string, f: Function) => { hooks["perm." + n] = f; } }, tool: { hook: async (n: string, f: Function) => { hooks[n] = f; } }, shell: { hook: async () => {} }, session: { hook: async () => {} } });
+    const why = async (tool: string, input: any, agent: string) => { try { await hooks["execute.before"]({ tool, input, agent, sessionID: "s" }); return ""; } catch (e: any) { return String(e.message); } };
+    const notes = join(root, ".harness/research/x/notes.md");
+    expect(await why("read", { filePath: notes }, "harness-build")).toContain("notes de travail non vérifiées");
+    expect(await why("bash", { command: "cat .harness/research/x/notes.md" }, "harness-oracle")).toContain("notes de travail non vérifiées");
+    expect(await why("grep", { pattern: "1807", path: join(root, ".harness/cache") }, "harness-build")).toContain("notes de travail non vérifiées");
+    expect(await why("read", { filePath: notes }, "harness-research")).toBe("");
+    expect(await why("read", { filePath: join(root, "docs/sources/a.md") }, "harness-build")).toBe("");
+    const e: any = { action: "read", resources: [".harness/research/x/notes.md"], agent: "harness-spec", effect: "allow" };
+    await hooks["perm.evaluate"](e); expect(e.effect).toBe("deny");
+  });
 });

@@ -148,15 +148,16 @@ export function htmlBlocks(html) {
   return { title, blocks: blocks.filter((b) => b.text !== "-" && b.text !== "- ") };
 }
 
-/** Texte de PDF (pdftotext) -> blocs : une section par page, paragraphes séparés par une ligne vide. */
+/** Texte de PDF (pdftotext) -> blocs : une section par page, paragraphes séparés par une ligne vide.
+ *  Ordre de lecture (pas -layout) : sur deux colonnes, -layout entrelace les lignes et coupe les phrases. */
 export function pdfBlocks(buf) {
-  const r = spawnSync("pdftotext", ["-layout", "-enc", "UTF-8", "-", "-"], { input: buf, encoding: "utf8", maxBuffer: 64 << 20 });
+  const r = spawnSync("pdftotext", ["-q", "-enc", "UTF-8", "-", "-"], { input: buf, encoding: "utf8", maxBuffer: 64 << 20 });
   if (r.status !== 0) throw new Error(r.error?.code === "ENOENT" ? "pdftotext absent (paquet poppler-utils) : PDF illisible" : `PDF illisible : ${r.stderr}`);
   const blocks = [];
   r.stdout.split("\f").forEach((page, i) => {
     if (!page.trim()) return;
     blocks.push({ kind: "h", level: 1, text: `Page ${i + 1}` });
-    for (const para of page.split(/\n\s*\n/)) { const t = para.replace(/[ \t]+$/gm, "").trim(); if (t) blocks.push({ kind: /\s{3,}\S/.test(t) && t.includes("\n") ? "table" : "p", text: t }); }
+    for (const para of page.split(/\n\s*\n/)) { const t = para.replace(/[ \t]+$/gm, "").trim(); if (t) blocks.push({ kind: "p", text: t }); }
   });
   return { title: "", blocks };
 }
@@ -243,6 +244,12 @@ export function parseTable(text, required = ["id", "citation"]) {
     return rows;
   }
   return null;
+}
+/** Section « ## Réponse » d'une fiche faite pour une question : faits qui répondent (F3…) ou « NON TROUVÉE ». */
+export function ficheAnswer(text) {
+  const sec = String(text).split(/^##\s+Réponse\s*$/m)[1]?.split(/^##\s/m)[0];
+  if (sec === undefined) return { present: false, ids: [], notFound: false };
+  return { present: true, ids: [...new Set(sec.match(/\bF\d+\b/g) ?? [])], notFound: /NON\s+TROUV/i.test(sec) };
 }
 export const urlOf = (s) => String(s).match(/https?:\/\/[^\s|)>\]]+/)?.[0]?.replace(/[.,;]+$/, "") ?? null;
 /** La citation (fragments séparés par « … » ou « [...] ») se trouve, dans l'ordre, dans le texte de la page. */

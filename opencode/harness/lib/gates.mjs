@@ -12,7 +12,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { rx } from "./config.mjs";
-import { cachedPage, hostOf, isPrivateAddress, numbers, parseTable, quoteInPage, trustOf, urlOf } from "./web.mjs";
+import { cachedPage, ficheAnswer, hostOf, isPrivateAddress, numbers, parseTable, quoteInPage, trustOf, urlOf } from "./web.mjs";
 
 export const LEVELS = ["edit", "quick", "full", "ci"];
 export const REPORTS = ["exit", "empty", "junit", "checkstyle", "sarif", "coverage"];
@@ -366,6 +366,13 @@ export function gateSources(cfg, root, opts = {}) {
       if (trust !== "officielle" && R.requireOfficial !== false) { p.push(`${at} : ${r.id} source secondaire (${host}) : trouve la même valeur sur une source officielle, ou fais valider le domaine par l'humain (oc-harness trust ${host})`); continue; }
       facts++; if (trust === "officielle") official++;
       factNums.push(new Set(vn));
+    }
+    // Réponse à une question (recherche demandée par un agent) : elle cite des faits de la fiche, ou dit NON TROUVÉE.
+    const ans = ficheAnswer(text);
+    if (ans.present) {
+      const unknown = ans.ids.filter((id) => !seen.has(id));
+      if (unknown.length) p.push(`${rel} : « ## Réponse » cite ${unknown.join(", ")}, absent(s) du tableau des faits`);
+      if (!ans.ids.length && !ans.notFound) p.push(`${rel} : « ## Réponse » ne cite aucun fait (F1…) et ne dit pas « NON TROUVÉE »`);
     }
     // Couverture : un fait marqué important dans les notes (Id N3!) est repris dans la fiche ou écarté avec raison.
     const notesFile = join(root, R.work ?? ".harness/research", file.split("/").pop().replace(/\.md$/, ""), "notes.md");

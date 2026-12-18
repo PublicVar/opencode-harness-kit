@@ -204,7 +204,15 @@ export default {
       if (typeof input?.patchText === "string") for (const m of input.patchText.matchAll(/\*\*\* (?:Add|Update|Delete) File: (.+)/g)) out.push([m[1].trim(), "write"]);
       return out;
     }
+    // Notes de travail et pages brutes du documentaliste : non vérifiées, réservées à lui. Les autres lisent les fiches.
+    const RESEARCH_PRIVATE = new RegExp(`(^|[\\s/"'=])(${[cfg.research?.work ?? ".harness/research", cfg.research?.cache ?? ".harness/cache/web"].map((d: string) => d.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\/web$/, "")).join("|")})(/|$)`);
+    const otherHarnessAgent = (agent?: string) => String(agent ?? "").startsWith("harness-") && agent !== RESEARCH_AGENT;
+    const PRIVATE_WHY = `notes de travail non vérifiées du documentaliste : lis seulement les fiches validées de ${cfg.research?.dir ?? "docs/sources"}/.`;
     function evaluate(tool: string, input: any, agent?: string): Verdict {
+      if (otherHarnessAgent(agent)) {
+        const bits = [input?.command, input?.filePath, input?.path, input?.file, input?.pattern].filter((x) => typeof x === "string");
+        if (bits.some((b) => RESEARCH_PRIVATE.test(rel(b) ?? b) || RESEARCH_PRIVATE.test(b))) return no(PRIVATE_WHY);
+      }
       if (tool === "shell" || tool === "bash") return checkShell(input?.command, agent);
       if (/^(webfetch|websearch|codesearch)$/.test(tool) && String(agent ?? "").startsWith("harness-"))
         return no(`accès web direct interdit aux agents du harness. ${NEED_SOURCE}`);
@@ -222,7 +230,7 @@ export default {
         let v: Verdict = OK;
         if (e.action === "shell") v = checkShell(res.join(" "), e.agent);
         else if (e.action === "edit") for (const r of res) { v = checkPath(r, "write"); if (!v.ok) break; }
-        else if (e.action === "read") for (const r of res) { v = checkPath(r, "read"); if (!v.ok) break; }
+        else if (e.action === "read") for (const r of res) { v = checkPath(r, "read"); if (!v.ok) break; if (otherHarnessAgent(e.agent) && RESEARCH_PRIVATE.test(rel(r) ?? r)) { v = no(PRIVATE_WHY); break; } }
         if (!v.ok) { e.effect = "deny"; e.message = v.why; audit({ layer: "permission", session: e.sessionID, agent: e.agent, action: e.action, resources: res, decision: "deny", why: v.why }); }
       } catch (err) { audit({ layer: "permission", error: String(err) }); }
     });

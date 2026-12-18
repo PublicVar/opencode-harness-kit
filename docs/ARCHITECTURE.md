@@ -133,7 +133,8 @@ Une source secondaire est une piste ; l'humain peut valider un domaine : `oc-har
 taille de chaque section en tokens). `--section 1.2` rend la section entière avec ses sous-sections ; au-delà de
 `research.maxSectionTokens` (2 500), son texte propre puis son sous-plan, jamais une coupe arbitraire ; un tableau
 n'est jamais coupé. `--find "mots"` dit quelles sections contiennent tous les mots. Les PDF sont lus par page
-(`pdftotext`).
+(`pdftotext`, en ordre de lecture : sur deux colonnes, la mise en page conservée entrelacerait les lignes et
+couperait les phrases, donc les citations).
 
 **Plusieurs passes, un fichier de notes comme mémoire.** Chaque passe est une session opencode neuve (petit
 contexte) qui reprend les notes : exploration, puis approfondissement de « ## À creuser ». Après chaque passe, le
@@ -150,10 +151,19 @@ pas d'internet, voici les fiches vérifiées de `docs/sources/` (le pilote les a
 référence) ; s'il manque un fait externe, ne pas le deviner mais écrire une ligne seule
 `SOURCE MANQUANTE : <question précise>` et s'arrêter. Le gabarit `AGENTS.md` et les refus du garde-fou
 (`oc-fetch`, outils web) disent la même chose. Le pilote lit cette ligne, lance la recherche sur la question
-(fiche `docs/sources/auto-<question>.md`), puis relance le même essai avec la fiche : la recherche ne coûte pas
-d'essai à la tâche. Une même question n'est cherchée qu'une fois par lancement, et `research.autoMax` (3) borne
+(fiche `docs/sources/auto-<question>.md`), puis reprend la MÊME conversation opencode (`opencode run --session`)
+avec la fiche : l'agent garde ses lectures et son raisonnement, le serveur réutilise le préfixe déjà calculé, et
+le travail déjà écrit n'est ni mis de côté ni refait. La pause n'est pas un échec : elle ne coûte pas d'essai, et
+la règle « session neuve à chaque essai » reste pour les vrais échecs. Si la reprise échoue (session introuvable,
+erreur), le pilote ouvre une session neuve dont la carte liste les fichiers déjà modifiés et le rapport de l'agent
+au moment de la pause, avec la consigne de continuer sans refaire. Une même question n'est cherchée qu'une fois par lancement, et `research.autoMax` (3) borne
 le nombre de recherches ; `research.auto: false` les coupe. Si rien de vérifiable n'est trouvé, l'agent reprend
 sans la fiche, avec consigne de ne rien inventer et d'écrire son hypothèse.
+Une fiche demandée par un agent porte une section `## Réponse` : les faits (F2…) qui répondent à la question, ou
+`NON TROUVÉE`. La gate vérifie que les faits cités existent ; le pilote ne transmet la fiche comme réponse que si
+elle en cite au moins un. Sinon l'agent apprend qu'aucun fait vérifié ne répond : il ne doit pas inventer la valeur.
+Une fiche écrite en plus de celle demandée est vérifiée ; refusée, elle quitte `docs/sources/` (copie rangée avec
+les notes). Les notes de travail et le cache des pages (non vérifiés) sont illisibles pour les autres agents.
 La fiche sert tout de suite (elle a passé la gate `sources`) et part dans le commit de la tâche ; l'humain la relit
 ensuite : elle est listée dans `.harness/a-relire.md`, en fin de lancement et par `oc-harness status`.
 La recette ne déclenche pas de recherche : un fait externe absent des fiches y est un écart à signaler.
@@ -252,6 +262,20 @@ fiche de 9 faits officiels tirés de BOFiP), puis relancé l'essai 1 avec la fic
 premier coup, valeur identique à la référence établie à la main. Le commit de la tâche avait échoué en silence
 (environnement d'essai sans identité git) : le pré-vol vérifie désormais l'identité git, et un commit impossible
 est signalé.
+
+### Reprise après une pause (18 décembre 2026)
+
+Tâche en deux livrables (un texte sur le principe du plafonnement, le montant du plafond), modèle local.
+Premier essai : l'agent écrit `SOURCE MANQUANTE` puis un rapport de plusieurs lignes ; le pilote ne lisait que les
+6 dernières lignes et a compté l'essai comme un échec (corrigé : tout le dernier message est lu). Deuxième essai :
+pause vue, recherche, reprise de la même session (même id de session dans les deux journaux), livrable écrit avant
+la pause conservé, porte verte. Mais la fiche ne contenait pas le montant : la citation tirée d'un PDF sur deux
+colonnes était introuvable (lignes entrelacées par `pdftotext -layout`), et l'agent avait pris la valeur, juste,
+dans les notes non vérifiées du documentaliste. Corrigés : PDF lus en ordre de lecture, notes et cache illisibles
+pour les autres agents, section `## Réponse` exigée pour une recherche demandée par un agent, fiche écrite en plus
+vérifiée (retirée si refusée). Nouvel essai sur un projet neuf : pause vue dès l'essai 1, fiche de 13 faits dont
+`1 807 €` cité depuis le PDF officiel, `## Réponse` qui cite ce fait et dit `NON TROUVÉE` pour la partie non
+sourcée, reprise de la même session, porte verte à l'essai 1, `1807` écrit.
 
 ## 8. Pistes non faites
 
