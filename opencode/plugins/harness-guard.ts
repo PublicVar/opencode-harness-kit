@@ -37,6 +37,7 @@ const BASE_PROTECT: Array<[RegExp, string]> = [
   [/^\.harness\/(task\.md|logs\/|runs\/|unlocked\.json|harness\.json|planner-format\.md)/, "fichiers du pilote harness"],
   [/^\.harness\/memory\//, "la mémoire s'écrit uniquement via oc-memo add (validation, dédoublonnage)"],
   [/^\.harness\/(metrics|out)\//, "mesures des gates (référence des compteurs de tests) : tenues par oc-gate et le pilote"],
+  [/^\.harness\/cache\//, "pages lues par oc-fetch : preuve des citations, tenue par oc-fetch seul"],
   [/(^|\/)(vendor|node_modules|\.venv|venv|__pycache__)\//, "dossier de dépendances généré"],
   [/(^|\/)(composer\.lock|package-lock\.json|yarn\.lock|pnpm-lock\.yaml|poetry\.lock|uv\.lock|Cargo\.lock|symfony\.lock)$/, "fichier de verrouillage : passe par le gestionnaire de paquets"],
 ];
@@ -75,7 +76,7 @@ const SECRET_PATTERNS: RegExp[] = [
 const MASK_MARKER = /HARNESS-MASQUÉ|\[observation ancienne masquée/;
 const PARALYSIS: Record<string, { warn: number; block: number }> = {
   "harness-build": { warn: 25, block: 40 }, "harness-recette": { warn: 15, block: 25 }, "harness-oracle": { warn: 12, block: 20 },
-  "harness-planner": { warn: 15, block: 25 }, "harness-critic": { warn: 12, block: 20 }, "harness-spec": { warn: 15, block: 25 },
+  "harness-research": { warn: 25, block: 40 }, "harness-planner": { warn: 15, block: 25 }, "harness-critic": { warn: 12, block: 20 }, "harness-spec": { warn: 15, block: 25 },
 };
 const READ_TOOLS = new Set(["read", "grep", "glob"]);
 const WRITE_TOOLS = new Set(["write", "edit", "patch", "apply_patch", "multiedit"]);
@@ -88,7 +89,8 @@ export default {
     const realRoot = safeReal(ROOT);
     const LOG_DIR = cfg.enabled ? join(ROOT, ".harness", "logs") : join(KIT_HOME, "logs");
     try { mkdirSync(LOG_DIR, { recursive: true }); } catch {}
-    const PROTECT: Array<[RegExp, string]> = [...BASE_PROTECT, ...(cfg.enabled ? HARNESS_PROTECT : []),
+    const PAGES = new RegExp(`^${String(cfg.research?.dir ?? "docs/sources").replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\/+$/, "")}\/pages\/`);
+    const PROTECT: Array<[RegExp, string]> = [...BASE_PROTECT, [PAGES, "pages citées figées par le pilote (preuve des citations)"], ...(cfg.enabled ? HARNESS_PROTECT : []),
       ...cfg.protect.map((p: any) => [rx(p.path), p.why] as [RegExp, string])];
     const SECRETS = [...SECRET_READ, ...cfg.secretRead.map((s: string) => rx(s))];
     const SHELL_DENY: Array<[RegExp, string]> = [...BASE_SHELL_DENY, ...(cfg.enabled ? HARNESS_SHELL_DENY : []),
@@ -140,7 +142,7 @@ export default {
       const out: string[] = [];
       const subs = [...cmd.matchAll(/\$\(([^()]*)\)|`([^`]*)`/g)].map((m) => m[1] ?? m[2]);
       for (const s of [cmd, ...subs]) {
-        for (const part of s.replace(/\$\([^()]*\)|`[^`]*`/g, " SUB ").replace(/"[^"]*"|'[^']*'/g, (q) => q.replace(/[|;&]/g, " ")).split(/\|\||&&|;|\||\n|&(?!>)/)) {
+        for (const part of s.replace(/\$\([^()]*\)|`[^`]*`/g, " SUB ").replace(/"[^"]*"|'[^']*'/g, (q) => q.replace(/[|;&]/g, " ")).split(/\|\||&&|;|\||\n|(?<!>)&(?!>)/)) { // « 2>&1 » n'est pas un séparateur
           let seg = part.trim();
           for (let i = 0; i < 4; i++) {
             seg = seg.replace(/^rtk\s+(proxy\s+)?/, "").replace(/^(timeout\s+\S+|nice(\s+-n\s*\d+)?|time|command)\s+/, "").replace(/^([A-Z_][A-Z0-9_]*=\S*\s+)+/, "");
@@ -163,8 +165,16 @@ export default {
       const bad = pkgs.filter((p) => !allow.some((a: string) => rx(a).test(p)));
       return bad.length ? no(`paquet(s) hors liste blanche ${mgr} : ${bad.join(", ")} (autorisés : ${allow.join(" ")}). Demande à l'humain d'étendre .harness/harness.json.`) : OK;
     }
-    function checkShell(cmd: string): Verdict {
+    // Lecture web : réservée à l'agent documentaliste, qui n'a en retour que des commandes de lecture.
+    const RESEARCH_AGENT = cfg.agents?.research ?? "harness-research";
+    const RESEARCH_SHELL = /^(oc-fetch|oc-calc|oc-gate\s+sources|ls|head|tail|cat|grep|rtk\s+grep|wc|sort|uniq|echo|sed\s+-n)(\s|$)/;
+    function checkShell(cmd: string, agent?: string): Verdict {
       if (typeof cmd !== "string" || !cmd.trim()) return OK;
+      if (agent === RESEARCH_AGENT) {
+        for (const seg of segments(cmd)) if (!RESEARCH_SHELL.test(seg)) return no(`« ${seg.slice(0, 60)} » refusé : le documentaliste n'a que oc-fetch, oc-calc, oc-gate sources et des lectures.`);
+      } else if (segments(cmd).some((seg) => /^oc-fetch\b/.test(seg)) && String(agent ?? "").startsWith("harness-")) {
+        return no("oc-fetch est réservé à l'agent harness-research : utilise les fiches validées de docs/sources/.");
+      }
       if (cmd.length > 2000) return no("commande trop longue : écris un fichier avec l'outil write plutôt qu'un heredoc.");
       if (/<<\s*['"]?\w+/.test(cmd)) return no("heredoc interdit : utilise l'outil write pour créer un fichier.");
       for (const seg of segments(cmd)) {
@@ -193,8 +203,10 @@ export default {
       if (typeof input?.patchText === "string") for (const m of input.patchText.matchAll(/\*\*\* (?:Add|Update|Delete) File: (.+)/g)) out.push([m[1].trim(), "write"]);
       return out;
     }
-    function evaluate(tool: string, input: any): Verdict {
-      if (tool === "shell" || tool === "bash") return checkShell(input?.command);
+    function evaluate(tool: string, input: any, agent?: string): Verdict {
+      if (tool === "shell" || tool === "bash") return checkShell(input?.command, agent);
+      if (/^(webfetch|websearch|codesearch)$/.test(tool) && String(agent ?? "").startsWith("harness-"))
+        return no("accès web direct interdit aux agents du harness : la recherche passe par oc-harness research (oc-fetch, citations vérifiées).");
       for (const [p, mode] of toolPaths(tool, input)) { const v = checkPath(p, mode); if (!v.ok) return v; }
       const text = [input?.content, input?.newString, input?.patchText].filter((x) => typeof x === "string").join("\n");
       if (MASK_MARKER.test(text)) return no("ce contenu est un marqueur de masquage du harness, pas du code (recopié d'un ancien appel). Relis le fichier avec read, puis écris le contenu COMPLET et réel.");
@@ -207,7 +219,7 @@ export default {
         if (e.effect === "deny") return;
         const res: string[] = Array.isArray(e.resources) ? e.resources : [];
         let v: Verdict = OK;
-        if (e.action === "shell") v = checkShell(res.join(" "));
+        if (e.action === "shell") v = checkShell(res.join(" "), e.agent);
         else if (e.action === "edit") for (const r of res) { v = checkPath(r, "write"); if (!v.ok) break; }
         else if (e.action === "read") for (const r of res) { v = checkPath(r, "read"); if (!v.ok) break; }
         if (!v.ok) { e.effect = "deny"; e.message = v.why; audit({ layer: "permission", session: e.sessionID, agent: e.agent, action: e.action, resources: res, decision: "deny", why: v.why }); }
@@ -218,7 +230,7 @@ export default {
     const readStreak = new Map<string, number>();
     await ctx.tool.hook("execute.before", async (e: any) => {
       const tool = String(e?.tool ?? "").toLowerCase();
-      const v = evaluate(tool, e?.input);
+      const v = evaluate(tool, e?.input, e?.agent);
       if (!v.ok) { audit({ layer: "before", session: e.sessionID, agent: e.agent, tool, input: brief(e.input), decision: "deny", why: v.why }); throw new Error(v.why); }
       if (EDIT_GATES.length && WRITE_TOOLS.has(tool)) pendingWrites.set(e.sessionID, toolPaths(tool, e?.input).filter(([, m]) => m === "write").map(([p]) => rel(p)).filter((r): r is string => !!r));
       const lim = PARALYSIS[e.agent];

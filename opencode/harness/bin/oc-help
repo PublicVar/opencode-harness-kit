@@ -23,7 +23,7 @@ if (want) {
   console.log(header(name).join("\n").replace(/\n+$/, ""));
   process.exit(0);
 }
-const ORDER = ["oc-harness", "oc-doctor", "oc-verify", "oc-gate", "oc-memo", "oc-calc", "oc-probe", "oc-live", "oc-help"];
+const ORDER = ["oc-harness", "oc-doctor", "oc-verify", "oc-gate", "oc-memo", "oc-fetch", "oc-calc", "oc-probe", "oc-live", "oc-help"];
 tools.sort((a, b) => (ORDER.indexOf(a) + 1 || 99) - (ORDER.indexOf(b) + 1 || 99));
 const width = Math.max(...tools.map((t) => t.length));
 for (const t of tools) {

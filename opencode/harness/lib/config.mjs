@@ -27,6 +27,7 @@ export const DEFAULTS = {
     hygiene: { builtin: true, level: "quick" },
     diff: { builtin: true, level: "quick" },
     "test-integrity": { builtin: true, level: "full" },
+    "sources": { builtin: true, level: "ci" },
     "spec-format": { builtin: true, level: "ci" },
     "spec-clarity": { builtin: true, level: "ci" },
     "spec-coverage": { builtin: true, level: "ci" },
@@ -36,7 +37,7 @@ export const DEFAULTS = {
   profiles: {
     minimal: ["test", "hygiene"],
     standard: ["syntax", "lint", "types", "test", "hygiene", "diff", "test-integrity"],
-    strict: ["syntax", "lint", "types", "arch", "test", "coverage", "mutation", "deps", "security", "hygiene", "diff", "test-integrity", "spec-format", "spec-clarity", "spec-coverage"],
+    strict: ["syntax", "lint", "types", "arch", "test", "coverage", "mutation", "deps", "security", "hygiene", "diff", "test-integrity", "sources", "spec-format", "spec-clarity", "spec-coverage"],
   },
   // Gate intégrée « diff » : ce que l'essai a changé depuis HEAD (anti-triche, taille, fichiers de notation).
   diff: {
@@ -71,7 +72,7 @@ export const DEFAULTS = {
   // Modèles par rôle (format opencode « fournisseur/modèle ») : null = modèle par défaut d'opencode.
   // Priorité : oc-harness --model, puis HARNESS_MODEL, puis le rôle, puis « default ».
   // localOnly : le pilote refuse tout modèle dont le serveur n'est pas sur cette machine.
-  models: { default: null, spec: null, build: null, planner: null, critic: null, oracle: null, recette: null, localOnly: true },
+  models: { default: null, spec: null, research: null, build: null, planner: null, critic: null, oracle: null, recette: null, localOnly: true },
   hygiene: {
     enabled: true,
     roots: ["."],                       // dossiers dont la racine ne doit contenir que des fichiers attendus
@@ -104,6 +105,25 @@ export const DEFAULTS = {
   shellDeny: [],                        // [{ re: "regex", why: "…" }] en plus de la base
   packages: {},                         // { composer: ["^symfony/"], npm: ["^@types/"], pip: ["^pytest$"] } : vide = pas de liste blanche
   network: { allowHosts: ["localhost", "127.0.0.1"] },
+  // Recherche web (agent harness-research, outil oc-fetch, gate « sources »). Lecture libre de tout site public,
+  // jamais d'adresse locale ou privée. « trusted » : familles de domaines (suffixes) dont les sources comptent
+  // comme officielles ; le projet en ajoute (tableaux concaténés), « oc-harness trust <domaine> » aussi.
+  research: {
+    dir: "docs/sources",                // fiches validées (versionnées) ; pages citées figées dans <dir>/pages/
+    work: ".harness/research",          // notes de travail de l'agent, une par sujet
+    cache: ".harness/cache/web",        // texte des pages lues (date, empreinte)
+    trusted: ["gouv.fr", "europa.eu", "gov", "gov.uk", "gc.ca", "admin.ch", "belgium.be", "public.lu",
+      "assemblee-nationale.fr", "senat.fr", "conseil-constitutionnel.fr", "conseil-etat.fr", "courdecassation.fr",
+      "urssaf.fr", "insee.fr", "banque-france.fr", "ameli.fr", "caf.fr", "cnil.fr", "legifrance.gouv.fr",
+      "w3.org", "whatwg.org", "ietf.org", "rfc-editor.org", "ecma-international.org", "iso.org",
+      "developer.mozilla.org", "php.net", "nodejs.org", "python.org", "symfony.com", "postgresql.org", "mysql.com"],
+    requireOfficial: true,              // un fait appuyé seulement sur une source secondaire est refusé par la gate
+    search: "https://html.duckduckgo.com/html/?q={q}",
+    maxSectionTokens: 2500,             // au-delà, oc-fetch rend le sous-plan d'une section au lieu de la couper
+    passes: 4,                          // passes d'exploration au plus avant la synthèse
+    timeoutSec: 20,
+    allowPrivate: false,                // tests du kit seulement
+  },
   preflight: [],                        // [{ name, cmd, why }] : doivent réussir avant toute tâche
   setup: [],                            // commandes lancées avant un run (ex. docker compose up -d)
   modelUrl: null,                       // null : déduit du fournisseur du modèle par défaut d'opencode (baseURL + /models)
@@ -119,7 +139,7 @@ export const DEFAULTS = {
     ],
   },
   plan: { minTasks: 4, maxFiles: 4, firstTask: null },
-  agents: { spec: "harness-spec", build: "harness-build", planner: "harness-planner", critic: "harness-critic", oracle: "harness-oracle", recette: "harness-recette" },
+  agents: { research: "harness-research", spec: "harness-spec", build: "harness-build", planner: "harness-planner", critic: "harness-critic", oracle: "harness-oracle", recette: "harness-recette" },
   run: { attempts: 3, timeoutMin: 30 },
   context: { keepResults: 6, batch: 4, keepReasoning: 2, warnRatio: 0.45, contextTokens: 128000 },
 };

@@ -7,7 +7,7 @@
 
 import { spawnSync } from "node:child_process";
 
-export const ROLES = ["spec", "build", "planner", "critic", "oracle", "recette"];
+export const ROLES = ["research", "spec", "build", "planner", "critic", "oracle", "recette"];
 
 /** Config opencode résolue (modèle par défaut, fournisseurs) ; null si opencode est absent. */
 export function opencodeInfo(root = process.cwd()) {

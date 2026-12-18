@@ -61,9 +61,9 @@ Variables d'environnement :
 | Où | Quoi |
 |---|---|
 | `~/.config/opencode/plugins/` | `harness-guard.ts`, `harness-context.ts`, `harness-memory.ts`, chargés par toute instance d'opencode |
-| `~/.config/opencode/opencode.jsonc` | 6 agents (`harness-spec`, `-build`, `-planner`, `-critic`, `-oracle`, `-recette`) et les permissions des outils `oc-*`, entre marqueurs `>>> harness-kit`. Le reste de la config n'est pas touché ; le fichier est créé s'il n'existe pas. |
+| `~/.config/opencode/opencode.jsonc` | 7 agents (`harness-research`, `-spec`, `-build`, `-planner`, `-critic`, `-oracle`, `-recette`) et les permissions des outils `oc-*`, entre marqueurs `>>> harness-kit`. Le reste de la config n'est pas touché ; le fichier est créé s'il n'existe pas. |
 | `~/.config/opencode/harness/` | outils, bibliothèque de config, presets, gabarits, mémoire machine, journaux hors projet |
-| `~/.local/bin/` | liens `oc-harness`, `oc-verify`, `oc-gate`, `oc-doctor`, `oc-help`, `oc-memo`, `oc-calc`, `oc-probe`, `oc-live` |
+| `~/.local/bin/` | liens `oc-harness`, `oc-verify`, `oc-gate`, `oc-doctor`, `oc-help`, `oc-fetch`, `oc-memo`, `oc-calc`, `oc-probe`, `oc-live` |
 
 Une sauvegarde horodatée de la config est faite à chaque installation (`~/.config/opencode/backup-harness-*`).
 
@@ -90,6 +90,8 @@ Un projet harness est un projet qui contient `.harness/harness.json`. Le pilote 
 - une boucle externe : une session neuve par tentative, carte de tâche épinglée, outils inutiles retirés ;
 - une porte de qualité faite de **gates** nommées et indépendantes de la stack (syntax, lint, types, test…) que le preset remplit, plus des gates intégrées contre la triche sur les tests (`diff`, `test-integrity`) et contre un besoin mal formé, flou ou non testé (`spec-format`, `spec-clarity`, `spec-coverage`) ;
 - un agent d'entretien (`oc-harness spec`, agent `harness-spec`) qui écrit le besoin dans ce format avec toi ;
+- un documentaliste (`oc-harness research`, agent `harness-research`) qui cherche dans les sources web et rend une fiche
+  de faits cités mot pour mot, vérifiée hors ligne par la gate `sources` ; seul agent à lire le web, il ne peut rien exécuter ;
 - un contrôle de syntaxe après chaque fichier écrit par un agent (gates de niveau `edit`), rendu dans le résultat de l'outil ;
 - un modèle par rôle d'agent (`models`), refusé s'il ne tourne pas sur cette machine (`models.localOnly`) ;
 - le contrôle des livrables, les vérifications du plan filtrées et corrigées ;
@@ -107,6 +109,8 @@ L'usage interactif d'opencode n'est pas bridé : les règles de pilotage ne s'ap
 ```bash
 cd mon-projet
 oc-harness init                 # détecte la stack (php-symfony, node, python, generic) ou --preset X
+oc-harness research "barème IR 2026 : tranches, décote"   # si le besoin dépend de règles publiques :
+                                # fiche docs/sources/<sujet>.md, faits cités et vérifiés (relis-la, committe-la)
 oc-harness spec                 # entretien avec l'agent harness-spec : écrit docs/SPEC.md au format attendu
                                 # (exigences REQ-1…, exemples de référence) ; ou : oc-harness spec --from notes.md
 $EDITOR docs/SPEC.md            # relis : le besoin + des EXEMPLES DE RÉFÉRENCE (ils deviennent l'oracle des tests)
@@ -141,7 +145,8 @@ Les tableaux s'ajoutent ; `["__replace", …]` remplace. Clés principales :
 | `gates` | gates nommées `{cmd, report, file, level, scope, match, if, min, fallback, off}` ; voir [ARCHITECTURE.md](docs/ARCHITECTURE.md) | `{"test":{"cmd":"npx vitest run --reporter=junit --outputFile=.harness/out/junit.xml","report":"junit","file":".harness/out/junit.xml"}}` |
 | `profile` | types de gates attendus par `oc-doctor` : `minimal`, `standard`, `strict` | `"strict"` |
 | `diff`, `spec` | réglages de la gate intégrée `diff` (`maxLines`, `grading`, `forbid`, `strictScope`) et des gates du besoin (`sections`, `vague`, `unresolved`, `idPattern`) | `{"maxLines":400}` |
-| `models` | modèle par rôle (`default`, `spec`, `build`, `planner`, `critic`, `oracle`, `recette`) et `localOnly` (défaut `true`) | `{"default":"llamacpp/qwen3-coder","critic":"llamacpp/gemma4"}` |
+| `research` | recherche web : `trusted` (familles de domaines officielles, ex. `gouv.fr`), `requireOfficial`, `dir`, `search`, `maxSectionTokens`, `passes` | `{"trusted":["bofip.impots.gouv.fr"]}` |
+| `models` | modèle par rôle (`default`, `research`, `spec`, `build`, `planner`, `critic`, `oracle`, `recette`) et `localOnly` (défaut `true`) | `{"default":"llamacpp/qwen3-coder","critic":"llamacpp/gemma4"}` |
 | `checks` | ancien format, toujours lu : `{name, cmd, quick, if, okIfEmpty}` | `{"name":"tests","cmd":"npm test","if":"package.json"}` |
 | `hygiene` | fichiers parasites et code mort (php, py, js, ts) | `{"deadCode":{"sourceDirs":["src"]}}` |
 | `paths` | `deliverableRoot`, `tests` (préfixes), `testFile` (regex), `containerRoots` | `{"containerRoots":[["/app/","app/"]]}` |
@@ -164,7 +169,8 @@ Les tableaux s'ajoutent ; `["__replace", …]` remplace. Clés principales :
 | Outil | Rôle |
 |---|---|
 | `oc-help` | liste toutes les commandes du kit ; `oc-help <commande>` affiche son mode d'emploi |
-| `oc-harness` | pilote : `init`, `spec`, `plan`, `run`, `recette`, `status`, `card`, `config`, `models`, `help` ; `--model fournisseur/modèle` |
+| `oc-fetch` | lecture web structurée de l'agent documentaliste : `search`, plan d'une page, `--section`, `--find` ; jamais d'adresse locale ou privée |
+| `oc-harness` | pilote : `init`, `research`, `trust`, `spec`, `plan`, `run`, `recette`, `status`, `card`, `config`, `models`, `help` ; `--model fournisseur/modèle` |
 | `oc-verify` | porte de qualité : les gates jusqu'au niveau `full` (`quick`, `ci` pour les autres) ; n'affiche que les échecs |
 | `oc-gate` | `list` des gates, lancer certaines (`oc-gate test types`), un niveau (`--level edit --files a.php`), `--record` la référence des tests |
 | `oc-doctor` | diagnostic : outils, gates exigées par le profil, modèles par rôle, versions ; `--smoke` fait appeler un outil à chaque modèle |

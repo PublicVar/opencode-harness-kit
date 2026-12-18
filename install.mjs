@@ -17,7 +17,7 @@ const BIN = process.env.HARNESS_BIN_DIR ?? join(homedir(), ".local", "bin");
 const DRY = process.argv.includes("--dry-run");
 const UNINSTALL = process.argv.includes("--uninstall");
 const PLUGINS = ["harness-guard.ts", "harness-context.ts", "harness-memory.ts"];
-const TOOLS = ["oc-harness", "oc-memo", "oc-verify", "oc-gate", "oc-doctor", "oc-help", "oc-calc", "oc-probe", "oc-live"];
+const TOOLS = ["oc-harness", "oc-memo", "oc-verify", "oc-gate", "oc-doctor", "oc-help", "oc-fetch", "oc-calc", "oc-probe", "oc-live"];
 const SUPERSEDED = ["context-sentinel.ts"]; // remplacé par harness-context (jauge + masquage)
 const MARK = (k) => [`    // >>> harness-kit (${k}) — géré par install.mjs du harness-kit, ne pas éditer entre les marqueurs`, `    // <<< harness-kit (${k})`];
 const CREATED = "// harness-kit : clé créée par l'installeur"; // retirée avec le kit

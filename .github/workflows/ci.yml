@@ -38,7 +38,7 @@ jobs:
           node install.mjs
           node install.mjs
           test "$(grep -c '>>> harness-kit' "$T/oc/opencode.jsonc")" = 2
-          test -x "$T/bin/oc-harness" && test -x "$T/bin/oc-gate" && test -x "$T/bin/oc-doctor"
+          test -x "$T/bin/oc-harness" && test -x "$T/bin/oc-gate" && test -x "$T/bin/oc-fetch" && test -x "$T/bin/oc-help" && test -x "$T/bin/oc-doctor"
           "$T/bin/oc-calc" '2 * (3 + 4)' | grep -q 14
           node install.mjs --uninstall
           diff "$T/pristine.jsonc" "$T/oc/opencode.jsonc"

@@ -12,10 +12,11 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { rx } from "./config.mjs";
+import { cachedPage, hostOf, isPrivateAddress, numbers, parseTable, quoteInPage, trustOf, urlOf } from "./web.mjs";
 
 export const LEVELS = ["edit", "quick", "full", "ci"];
 export const REPORTS = ["exit", "empty", "junit", "checkstyle", "sarif", "coverage"];
-export const BUILTINS = ["hygiene", "diff", "test-integrity", "spec-format", "spec-clarity", "spec-coverage"];
+export const BUILTINS = ["hygiene", "diff", "test-integrity", "sources", "spec-format", "spec-clarity", "spec-coverage"];
 const SKIP_DIRS = /^(vendor|node_modules|\.venv|venv|var|dist|build|__pycache__|\.git|coverage)$/;
 
 /** Type d'une gate : la partie avant « : » (test:e2e -> test). Sert aux profils. */
@@ -326,6 +327,61 @@ function specDocs(cfg, root) {
   });
 }
 
+/** Fiches de sources (docs/sources/*.md) : chaque fait est cité mot pour mot depuis une page lue (cache ou pages
+ *  figées), sa valeur figure dans la citation, sa source est officielle (research.requireOfficial) ; les faits
+ *  importants des notes de travail sont repris ou écartés avec une raison. Aucun réseau : tout se vérifie hors ligne. */
+export function gateSources(cfg, root, opts = {}) {
+  const R = cfg.research ?? {};
+  const dir = join(root, R.dir ?? "docs/sources");
+  const files = (opts.files ?? (existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".md") && !/^readme\.md$/i.test(f)).map((f) => join(dir, f)) : []));
+  if (!files.length) return { skip: true, summary: `aucune fiche dans ${R.dir ?? "docs/sources"}` };
+  const p = []; let facts = 0, official = 0;
+  for (const file of files) {
+    const rel = relative(root, file), text = readFileSync(file, "utf8");
+    const rows = parseTable(text, ["id", "fait", "valeur", "source", "citation"]);
+    if (!rows) { p.push(`${rel} : tableau des faits absent (en-tête « | Id | Fait | Valeur | Source | Citation exacte | »)`); continue; }
+    if (!rows.length) { p.push(`${rel} : aucun fait`); continue; }
+    const seen = new Set(), factNums = [];
+    for (const r of rows) {
+      const at = `${rel}:${r.line}`;
+      if (!/^F\d+$/.test(r.id)) p.push(`${at} : identifiant « ${r.id} » (attendu F1, F2…)`);
+      else if (seen.has(r.id)) p.push(`${at} : identifiant en double ${r.id}`);
+      seen.add(r.id);
+      const empty = ["fait", "valeur", "source", "citation"].filter((k) => !r[k]);
+      if (empty.length) { p.push(`${at} : ${r.id} colonne(s) vide(s) : ${empty.join(", ")}`); continue; }
+      const url = urlOf(r.source);
+      if (!url) { p.push(`${at} : ${r.id} source sans URL`); continue; }
+      const host = hostOf(url);
+      if (!host || (!R.allowPrivate && (host === "localhost" || isPrivateAddress(host)))) { p.push(`${at} : ${r.id} source locale ou privée refusée`); continue; }
+      const q = r.citation.replace(/^[«"“\s]+|[»"”\s]+$/g, "");
+      if (q.length < 12) p.push(`${at} : ${r.id} citation trop courte : recopie la phrase ou la ligne de tableau entière`);
+      if (q.length > 600) p.push(`${at} : ${r.id} citation trop longue (> 600 caractères) : garde le passage qui porte la valeur`);
+      const page = cachedPage(cfg, root, url);
+      if (!page) { p.push(`${at} : ${r.id} page jamais lue (lis-la avec oc-fetch ${url})`); continue; }
+      if (!quoteInPage(q, page)) { p.push(`${at} : ${r.id} citation introuvable mot pour mot dans ${url} (recopie-la depuis oc-fetch, sans reformuler ; « … » entre deux morceaux)`); continue; }
+      const vn = numbers(r.valeur), qn = new Set(numbers(q));
+      const missing = vn.filter((n) => !qn.has(n));
+      if (missing.length) { p.push(`${at} : ${r.id} valeur ${missing.join(", ")} absente de la citation (la valeur doit se lire dans le passage cité)`); continue; }
+      const trust = trustOf(cfg, url);
+      if (trust !== "officielle" && R.requireOfficial !== false) { p.push(`${at} : ${r.id} source secondaire (${host}) : trouve la même valeur sur une source officielle, ou fais valider le domaine par l'humain (oc-harness trust ${host})`); continue; }
+      facts++; if (trust === "officielle") official++;
+      factNums.push(new Set(vn));
+    }
+    // Couverture : un fait marqué important dans les notes (Id N3!) est repris dans la fiche ou écarté avec raison.
+    const notesFile = join(root, R.work ?? ".harness/research", file.split("/").pop().replace(/\.md$/, ""), "notes.md");
+    if (existsSync(notesFile)) {
+      const notes = parseTable(readFileSync(notesFile, "utf8"), ["id", "valeur"]) ?? [];
+      const dropped = new Set([...text.matchAll(/^\s*[-*]\s*(N\d+)\s*:\s*\S/gm)].map((m) => m[1]));
+      for (const n of notes.filter((n) => /^N\d+\s*!$/.test(n.id))) {
+        const id = n.id.replace(/\s*!$/, ""), nn = numbers(n.valeur);
+        const kept = nn.length ? factNums.some((s) => nn.every((x) => s.has(x))) : true;
+        if (!kept && !dropped.has(id)) p.push(`${rel} : fait important ${id} des notes (${n.fait ?? n.valeur}) ni repris ni écarté (section « ## Écartés » : « - ${id} : raison »)`);
+      }
+    }
+  }
+  return { ok: !p.length, summary: `${files.length} fiche(s), ${facts} fait(s) vérifié(s), ${official} officiel(s)`, detail: p.slice(0, 30).join("\n") };
+}
+
 /** Le document de besoin suit le format attendu : sections, exigences REQ-… uniques et vérifiables, un exemple chacune. */
 export function gateSpecFormat(cfg, root) {
   const f = cfg.docs?.spec;
@@ -396,7 +452,7 @@ export function gateSpecCoverage(cfg, root) {
   return { ok: !p.length, summary: `${ids.size - uncovered.length}/${ids.size} exigences couvertes`, detail: p.join("\n") };
 }
 
-const BUILTIN_RUN = { hygiene: gateHygiene, diff: gateDiff, "test-integrity": gateTestIntegrity, "spec-format": gateSpecFormat, "spec-clarity": gateSpecClarity, "spec-coverage": gateSpecCoverage };
+const BUILTIN_RUN = { sources: gateSources, hygiene: gateHygiene, diff: gateDiff, "test-integrity": gateTestIntegrity, "spec-format": gateSpecFormat, "spec-clarity": gateSpecClarity, "spec-coverage": gateSpecCoverage };
 
 // ------------------------------------------------------------------ exécution
 /**
@@ -434,7 +490,7 @@ export function runGates(cfg, root, opts = {}) {
         res = runCommandGate(cfg, root, g, files, ctx);
       }
     } catch (e) { res = { ok: false, detail: `erreur interne de la gate : ${e?.message ?? e}` }; }
-    results.push({ name: g.name, status: res.ok ? "ok" : "fail", summary: res.summary ?? "", detail: res.detail ?? "" });
+    results.push({ name: g.name, status: res.skip ? "skip" : res.ok ? "ok" : "fail", summary: res.summary ?? "", detail: res.detail ?? "" });
   }
   const ok = results.every((r) => r.status !== "fail");
   if (opts.record !== false && opts.level !== "edit") saveRun(root, { level: opts.level ?? (opts.names ? "names" : "full"), ok, metrics: ctx.metrics, results });

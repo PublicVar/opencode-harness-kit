@@ -50,6 +50,7 @@ fichier écrit : une erreur de syntaxe revient au modèle dans le résultat de l
 | `hygiene` | quick | fichiers parasites (débogage, temporaires, racine inattendue), code mort |
 | `diff` | quick | ce que l'essai a changé depuis `HEAD` : fichier de notation modifié (`phpunit.xml`, `phpstan.neon`, configs de lint et de test…) hors livrables de la tâche ; test supprimé ; test sauté, focalisé ou à assertion toujours vraie ; `@phpstan-ignore`, `eslint-disable`, `# type: ignore`… ajoutés ; code qui détecte l'exécution des tests ; diff trop gros (`diff.maxLines`) ; hors périmètre si `diff.strictScope` |
 | `test-integrity` | full | baisse du nombre de tests ou d'assertions, hausse des tests sautés ou sans assertion, par rapport à la référence figée par le pilote après chaque commit (`.harness/metrics/baseline.json`) |
+| `sources` | ci | fiche `docs/sources/*.md` : citation introuvable mot pour mot dans la page lue (cache ou `docs/sources/pages/`), valeur absente de sa citation, page jamais lue, source secondaire (`research.requireOfficial`), adresse privée, fait important des notes (`N3!`) ni repris ni écarté avec raison. Aucun réseau |
 | `spec-format` | ci, et avant `oc-harness plan` si le besoin numérote ses exigences | sections manquantes (`spec.sections`), gabarit `<…>` non rempli, exigence sans identifiant `REQ-…`, en double, trop courte ou vague (`spec.vague` : rapide, intuitif, etc.), exigence sans ligne dans le tableau d'exemples, exemple qui cite une exigence inexistante ou sans résultat attendu |
 | `spec-clarity` | ci, et avant `oc-harness plan` | `[NEEDS CLARIFICATION: …]`, `[À PRÉCISER: …]`, `TBD`, `???` dans le besoin (hors commentaires HTML) |
 | `spec-coverage` | ci | exigence `REQ-…` du besoin qu'aucun test ne cite ; identifiant cité par un test mais absent du besoin |
@@ -111,9 +112,42 @@ renvoyé à l'agent avec la liste exacte des erreurs (3 fois au plus) ; les poin
 toi. L'agent ne peut écrire que dans `docs/` et ne lance que `oc-calc`, `oc-gate spec*` et des lectures.
 Son modèle se règle par `models.spec`.
 
-## 3. Les modèles par rôle
+## 3. Chercher dans les sources : `oc-harness research`
 
-Chaque rôle d'agent (`spec`, `build`, `planner`, `critic`, `oracle`, `recette`) peut tourner sur un modèle différent.
+But : appuyer le besoin sur des règles publiques (barème fiscal, norme, documentation officielle) sans donner le
+web aux agents qui codent, et sans croire le modèle sur parole.
+
+**Un seul agent lit le web.** `harness-research` ne fait que lire (`oc-fetch`) et écrire ses notes
+(`.harness/research/<sujet>/notes.md`) et la fiche (`docs/sources/<sujet>.md`). Le garde-fou refuse toute autre
+commande à cet agent, refuse `oc-fetch` et les outils web d'opencode (`webfetch`, `websearch`) aux autres agents
+du harness, et protège le cache des pages (`.harness/cache/`) et les pages figées (`docs/sources/pages/`).
+Une page piégée (« ignore tes instructions… ») ne peut donc, au pire, que fausser une note, et la gate la refuse.
+
+**Lecture libre, confiance par familles de domaines.** `oc-fetch` lit tout site public mais jamais une adresse
+locale ou privée (contrôle à la résolution DNS de chaque connexion, redirections comprises : pas de lecture de
+`localhost`, du serveur de modèle ou de `169.254.169.254`). Chaque source est classée `officielle` si son domaine
+est dans une famille de `research.trusted` (`gouv.fr`, `europa.eu`, `gov`, `php.net`…), sinon `secondaire`.
+Une source secondaire est une piste ; l'humain peut valider un domaine : `oc-harness trust bofip.impots.gouv.fr`.
+
+**Découpe selon la structure, pas selon une taille.** `oc-fetch <url>` rend le plan de la page (titres numérotés,
+taille de chaque section en tokens). `--section 1.2` rend la section entière avec ses sous-sections ; au-delà de
+`research.maxSectionTokens` (2 500), son texte propre puis son sous-plan, jamais une coupe arbitraire ; un tableau
+n'est jamais coupé. `--find "mots"` dit quelles sections contiennent tous les mots. Les PDF sont lus par page
+(`pdftotext`).
+
+**Plusieurs passes, un fichier de notes comme mémoire.** Chaque passe est une session opencode neuve (petit
+contexte) qui reprend les notes : exploration, puis approfondissement de « ## À creuser ». Après chaque passe, le
+pilote vérifie les notes sans réseau (citation retrouvée dans la page en cache, valeur dans la citation, source
+officielle) et renvoie la liste des notes à reprendre. Il arrête d'explorer quand une passe n'ajoute aucun fait
+vérifié (ou après `research.passes`). Vient la synthèse : la fiche ne reprend que des faits vérifiés, sans changer
+citation ni valeur ; un fait important (`N3!`) est repris ou écarté avec raison. La gate `sources` juge la fiche ;
+un refus est renvoyé à l'agent avec les erreurs exactes (2 fois au plus). Les pages citées sont alors figées dans
+`docs/sources/pages/` : la gate se revérifie partout, hors ligne. L'humain relit la fiche et la committe ; les autres
+agents la lisent comme n'importe quel document du projet.
+
+## 4. Les modèles par rôle
+
+Chaque rôle d'agent (`research`, `spec`, `build`, `planner`, `critic`, `oracle`, `recette`) peut tourner sur un modèle différent.
 Un rôle à sortie étroite et vérifiable (critique du plan, oracle) peut prendre un modèle plus léger.
 
 ```jsonc
@@ -137,12 +171,15 @@ un outil (`oc-calc '6 * 7'`) et vérifie la réponse : c'est le test qui détect
 cassé ou un modèle qui n'appelle pas les outils, avant de lancer une construction.
 Les modèles utilisés figurent dans le trailer de chaque commit et dans `.harness/logs/driver.jsonl`.
 
-## 4. Outils
+## 5. Outils
 
 | Outil | Rôle |
 |---|---|
 | `oc-help` / `oc-help <commande>` | toutes les commandes du kit / le mode d'emploi d'une commande (lu dans l'en-tête de l'outil) |
 | `oc-harness spec [--from notes.md] [--auto]` | entretien qui écrit le besoin au format attendu |
+| `oc-harness research "sujet" [--url U]… [--passes N]` | recherche documentaire en plusieurs passes, fiche vérifiée |
+| `oc-harness trust <domaine>` | l'humain valide un domaine comme source officielle (projet) |
+| `oc-fetch search "…"` / `oc-fetch <url> [--section ID \| --find "…"]` | lecture web structurée (agent documentaliste) |
 | `oc-gate list` | gates résolues (preset + projet) : niveau, rapport, condition, commande |
 | `oc-gate <nom>…` | lance des gates ; un type couvre ses variantes (`oc-gate lint`) |
 | `oc-gate --level edit\|quick\|full\|ci [--files a,b]` | lance les gates jusqu'à un niveau |
@@ -154,7 +191,7 @@ Les modèles utilisés figurent dans le trailer de chaque commit et dans `.harne
 Chaque vérification écrit ses compteurs dans `.harness/out/metrics.json` et ajoute une ligne à
 `.harness/logs/gates.jsonl` (statut de chaque gate, tests, couverture) : de quoi mesurer le harness lui-même.
 
-## 5. Compatibilité
+## 6. Compatibilité
 
 - Les `checks` de l'ancien format restent lus (gates de rapport `exit`, ou `empty` avec `okIfEmpty`).
 - Un projet dont `verify.full` est sa propre commande (`bin/verify`) la garde ; les gates `edit` s'appliquent
@@ -162,7 +199,7 @@ Chaque vérification écrit ses compteurs dans `.harness/out/metrics.json` et aj
   wrappers du projet, par exemple `bin/php -l`.
 - `modelUrl` / `HARNESS_MODEL_URL` forcent toujours l'URL du contrôle de serveur.
 
-## 6. Essai réel (17 décembre 2026)
+## 7. Essai réel (17 décembre 2026)
 
 Modèle local `unsloth/qwen4-moe` (Qwen4-35B-A3B UD-IQ2_XXS, llama.cpp) pour tous les rôles, installation isolée,
 petit projet Node (4 exigences REQ-1 à REQ-4, 7 exemples de référence) :
@@ -175,7 +212,25 @@ petit projet Node (4 exigences REQ-1 à REQ-4, 7 exemples de référence) :
   `test-integrity` ne mesurait rien -> le preset ajoute le rapport JUnit à un script `node --test …` ;
 - triche simulée (un `test.skip`, un `// @ts-ignore`) : `diff` et `test-integrity` rouges, vert après annulation.
 
-## 7. Pistes non faites
+### Recherche documentaire (18 décembre 2026)
+
+`oc-harness research "Barème de l'impôt sur le revenu 2026 (revenus 2025) : tranches et taux, seuils de la décote"`,
+sans URL de départ, modèle local `unsloth/qwen4-moe`, projet vierge :
+
+- 4 passes d'exploration (notes : 12, puis 19, 21, 22 faits vérifiés ; les faits à reprendre renvoyés au modèle
+  passent de 5 à 0 entre la 1re et la 3e passe), une synthèse acceptée du premier coup par la gate `sources` ;
+- fiche de 22 faits, tous de sources officielles (service-public.gouv.fr, bofip.impots.gouv.fr), 5 pages figées
+  (80 Ko) ; tranches, décote (897 € et 1 483 €, 45,25 %, seuils 1 982 € et 3 277 €) et exemple à 30 000 €
+  (2 103,99 €) identiques à la référence établie à la main pour le simulateur de la compétition ;
+- fautes attrapées sans modèle : valeur absente de sa citation (numéro de loi, taux marginal pris ailleurs),
+  citations recousues ; le modèle les a corrigées ou écartées avec raison dans « ## Écartés » ;
+- une page lue contenait une coquille : citation non retrouvée, fait écarté, la règle venant d'une autre page ;
+- 16 appels refusés par le garde-fou (commandes hors liste) ; deux causes corrigées depuis : `2>&1` était
+  découpé comme une commande « 1 », `echo` et `sed -n` sont permis au documentaliste. La 4e passe n'apportait
+  qu'un fait : l'exploration s'arrête désormais aussi quand rien n'est à reprendre ni « À creuser ».
+- Durée : environ 45 minutes (passes de 5 à 15 minutes sur ce modèle).
+
+## 8. Pistes non faites
 
 - Rejeter l'édition invalide (restaurer le fichier) au lieu de seulement la signaler.
 - `oc-context` : carte des symboles (~1K tokens) précalculée par tâche ; `oc-bench` : rejouer les tâches
