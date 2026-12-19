@@ -62,7 +62,7 @@ export const DEFAULTS = {
   // vague), « spec-clarity » (points à préciser) et « spec-coverage » (exigences citées par un test).
   // Le pilote lance spec-clarity avant de planifier, et spec-format si le besoin numérote ses exigences.
   spec: {
-    unresolved: ["\\[NEEDS CLARIFICATION", "\\[(À|A) PRÉCISER", "\\bTBD\\b", "\\?\\?\\?"],
+    unresolved: ["\\[NEEDS CLARIFICATION", "\\[(À|A) PRÉCISER", "\\bTBD\\b", "\\?\\?\\?", "SOURCE MANQUANTE"],
     idPattern: "\\bREQ-[A-Za-z0-9_-]*[A-Za-z0-9]",
     sections: ["Demande", "Contraintes techniques", "Exigences", "Exemples de référence"],
     vague: ["\\brapide(ment)?\\b", "\\bfacile(ment)?\\b", "\\bintuiti(f|ve)\\b", "\\bconvivial", "\\bergonomique", "\\bmoderne\\b",

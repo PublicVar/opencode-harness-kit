@@ -318,3 +318,45 @@ describe("notes de travail réservées au documentaliste", () => {
     await hooks["perm.evaluate"](e); expect(e.effect).toBe("deny");
   });
 });
+
+describe("oc-harness spec : SOURCE MANQUANTE (faux opencode)", () => {
+  const SPEC_OK = "# Besoin\n## Demande\nCalculer l'impôt d'un célibataire.\n## Contraintes techniques\nNode 24, aucune dépendance.\n## Exigences\n- REQ-1 impot(revenu) applique la décote si l'impôt brut est sous 1 982 € (fiche auto-seuil, F1).\n## Exemples de référence\n| Exigence | Entrée | Résultat attendu |\n|---|---|---|\n| REQ-1 | impot(20000) | 497 |\n## Qualité attendue\nTests verts.\n";
+  // Faux opencode, comme un petit modèle réel : la demande est écrite DANS le document et citée en « > » dans le message.
+  const FAKE = String.raw`#!/usr/bin/env node
+const fs = require("fs"), a = process.argv.slice(2), E = process.env;
+if (a[0] === "debug") { console.log(JSON.stringify({ model: { providerID: "local", model: "m" }, providers: { local: { settings: { baseURL: "http://127.0.0.1:" + E.FAKE_PORT + "/v1" } } } })); process.exit(0); }
+if (a[0] === "models") { console.log("local/m"); process.exit(0); }
+const agent = a[a.indexOf("--agent") + 1], task = fs.readFileSync(".harness/task.md", "utf8"), prompt = a.at(-1);
+fs.appendFileSync(E.FAKE_LOG, JSON.stringify({ agent, prompt }) + "\n");
+const say = (t) => console.log(JSON.stringify({ type: "text", sessionID: "ses_x", part: { text: t, messageID: "m" + Date.now() } }));
+const head = "| Id | Fait | Valeur | Source | Citation exacte |\n|---|---|---|---|---|\n";
+if (agent === "harness-research") {
+  if (task.includes("(exploration)")) fs.writeFileSync(task.match(/Notes de travail : (\S+)/)[1], "# Notes\n\n" + head + E.FAKE_ROW.replace("| Seuil", "| N1! | Seuil") + "\n\n## À creuser\n- rien\n");
+  else fs.writeFileSync(task.match(/et écris la fiche (\S+),/)[1], "# Sources\n## Faits\n" + head + E.FAKE_ROW.replace("| Seuil", "| F1 | Seuil") + "\n## Réponse\n- F1\n");
+  say("FICHE PRÊTE");
+} else if (!prompt.includes("Fiche vérifiée écrite")) {
+  fs.writeFileSync("docs/SPEC.md", "# Besoin\n## Exigences\n- REQ-1 décote\n\nSOURCE MANQUANTE : seuil de la décote 2026 pour un célibataire\n");
+  say("Document écrit, un point reste ouvert :\n\n> **SOURCE MANQUANTE** : seuil de la décote 2026 pour un célibataire (fiche F1 attendue)\n\nFais lancer harness-research.");
+} else { fs.writeFileSync("docs/SPEC.md", E.FAKE_SPEC); say("Ligne remplacée.\nSPEC PRÊTE"); }
+`;
+  test("demande écrite dans le document et citée en « > » : une recherche, fiche renvoyée, ligne à remplacer ; besoin accepté", () => {
+    const root = project({ preset: "generic", docs: { spec: "docs/SPEC.md" }, research: { allowPrivate: true, trusted: ["127.0.0.1"] }, models: { default: "local/m" } }, { "docs/SPEC.md": "# Besoin\n" });
+    const U = `http://127.0.0.1:${port}/bareme`;
+    expect(fetchCli(root, U).status).toBe(0);
+    const bin = mkdtempSync(join(tmpdir(), "hk-fakeoc-"));
+    writeFileSync(join(bin, "opencode"), FAKE, { mode: 0o755 });
+    const env = { ...process.env, PATH: `${bin}:${BIN}:${process.env.PATH}`, FAKE_LOG: join(bin, "calls.log"), FAKE_PORT: String(port), FAKE_SPEC: SPEC_OK,
+      FAKE_ROW: `| Seuil de décote | 1 982 € | ${U} §1.2 | Le seuil de la décote est de 1 982 € pour un célibataire. |` };
+    const r = spawnSync("node", [join(BIN, "oc-harness"), "spec", "--auto"], { cwd: root, encoding: "utf8", env });
+    const calls = readFileSync(join(bin, "calls.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    expect(calls.map((c) => c.agent)).toEqual(["harness-spec", "harness-research", "harness-research", "harness-research", "harness-spec"]);
+    expect(r.stdout.match(/source manquante « seuil de la décote 2026 pour un célibataire/g)?.length).toBe(1); // document + message : une seule recherche
+    expect(calls[4].prompt).toMatch(/Fiche vérifiée écrite : docs\/sources\/auto-seuil-de-la-decote-2026-pour-un-celibataire[a-z0-9-]*\.md/);
+    expect(calls[4].prompt).toContain("Remplace dans docs/SPEC.md chaque ligne « SOURCE MANQUANTE »");
+    expect(r.stdout).toContain("docs/SPEC.md est au format");
+  }, 60000);
+  test("une SOURCE MANQUANTE restée dans le besoin est un point à préciser (spec-clarity)", () => {
+    const root = project({ preset: "generic", docs: { spec: "docs/SPEC.md" } }, { "docs/SPEC.md": "# Besoin\n\nSOURCE MANQUANTE : taux 2026\n" });
+    expect(G.runGates(loadConfig(root), root, { names: ["spec-clarity"], record: false }).results[0].status).toBe("fail");
+  });
+});

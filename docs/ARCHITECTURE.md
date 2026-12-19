@@ -149,7 +149,11 @@ agents la lisent comme n'importe quel document du projet.
 **Les autres agents demandent, le pilote cherche.** Toute mission (tâche, oracle, plan, besoin) rappelle :
 pas d'internet, voici les fiches vérifiées de `docs/sources/` (le pilote les ajoute d'office aux documents de
 référence) ; s'il manque un fait externe, ne pas le deviner mais écrire une ligne seule
-`SOURCE MANQUANTE : <question précise>` et s'arrêter. Le gabarit `AGENTS.md` et les refus du garde-fou
+`SOURCE MANQUANTE : <question précise>` et s'arrêter. Un petit modèle ne s'y tient pas toujours : le pilote
+reconnaît aussi la demande en citation (`>`), en puce, numérotée, en gras ou en code, lit en plus le document de
+besoin pendant `oc-harness spec` (la demande y est parfois écrite à tort), traite toutes les demandes d'un tour et
+compte pour une seule deux formulations d'une même question (l'une prolonge l'autre). Une `SOURCE MANQUANTE`
+restée dans le besoin est un point à préciser pour `spec-clarity` : `oc-harness plan` refuse de planifier. Le gabarit `AGENTS.md` et les refus du garde-fou
 (`oc-fetch`, outils web) disent la même chose. Le pilote lit cette ligne, lance la recherche sur la question
 (fiche `docs/sources/auto-<question>.md`), puis reprend la MÊME conversation opencode (`opencode run --session`)
 avec la fiche : l'agent garde ses lectures et son raisonnement, le serveur réutilise le préfixe déjà calculé, et

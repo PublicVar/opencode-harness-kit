@@ -141,7 +141,15 @@ const docsList = () => [cfg.docs.spec, ...(cfg.docs.knowledge ?? []), ...sourceF
 const NO_WEB = (canAsk = true) => `Pas d'accès à internet. Règles et chiffres externes vérifiés (citations exactes, sources officielles) : ${sourceFiches().join(", ") || "aucune fiche pour l'instant"}.${canAsk
   ? ` S'il te manque un fait externe (règle, taux, seuil, norme, comportement d'une API publique) : ne le devine pas ; écris une ligne seule « SOURCE MANQUANTE : <question précise> » et arrête-toi : le pilote fait faire la recherche par l'agent ${cfg.agents.research}, puis te relance avec la fiche.`
   : " Un fait externe absent de ces fiches se signale comme écart, sans le deviner."}`;
-const missingSource = (text) => String(text ?? "").match(/^\s*[-*]?\s*\**SOURCE MANQUANTE\**\s*:\s*(.{6,300}?)\s*$/mi)?.[1] ?? null;
+/** Demandes « SOURCE MANQUANTE : question » d'un texte, une par ligne, quelle que soit la décoration Markdown
+ *  (citation >, puce, numéro, gras, code) : un petit modèle ne respecte pas toujours « une ligne seule ». */
+const missingSources = (text) => [...new Set([...String(text ?? "").matchAll(/^[ \t]*(?:>[ \t]*)*(?:[-*+][ \t]+|\d+[.)][ \t]+)?(?:\*\*|__|`)?[ \t]*SOURCE[ \t]+MANQUANTE[ \t]*(?:\*\*|__|`)?[ \t]*:[ \t]*(.{6,1000}?)[ \t]*(?:`|\*\*|__)?[ \t]*$/gmi)]
+  .map((m) => m[1].replace(/^[*_`«"\s]+|[*_`»"\s]+$/g, "").trim()).filter((q) => q.length >= 6 && !/^<.*>$/.test(q)))];
+const missingSource = (text) => missingSources(text)[0] ?? null;
+/** Clé d'une question : début normalisé. Un modèle reformule souvent la fin d'une même question d'un endroit à l'autre. */
+const questionKey = (q) => q.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\W+/g, " ").trim().slice(0, 150);
+/** Même question : l'une prolonge l'autre (ajout en fin de phrase), sur au moins 30 caractères communs. */
+const sameQuestion = (a, b) => { const x = questionKey(a), y = questionKey(b); return x === y || (Math.min(x.length, y.length) >= 30 && (x.startsWith(y) || y.startsWith(x))); };
 
 if (cmd === "config") { console.log(JSON.stringify(cfg, null, 2)); process.exit(0); }
 
@@ -814,8 +822,8 @@ function researchCore(subject, o = {}) {
 // par la gate sources, sert tout de suite ; l'humain la relit ensuite (liste dans .harness/a-relire.md et en fin de run).
 const autoDone = new Map(), toReview = [];
 function autoResearch(question, from) {
-  const key = question.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\W+/g, " ").trim();
-  if (autoDone.has(key)) return autoDone.get(key);
+  const key = questionKey(question);
+  for (const [k, r] of autoDone) if (sameQuestion(k, key)) return r;
   if (cfg.research.auto === false) return { ok: false, reason: "recherche automatique désactivée (research.auto)" };
   if (autoDone.size >= (cfg.research.autoMax ?? 3)) return { ok: false, reason: `budget de ${cfg.research.autoMax ?? 3} recherche(s) automatique(s) atteint pour ce lancement` };
   say(`  ${from} : source manquante « ${question} » : recherche par ${A.research}`);
@@ -871,7 +879,9 @@ Méthode :
 3. Calcule chaque résultat attendu chiffré avec oc-calc, jamais de tête.
 4. Après chaque écriture : lance « oc-gate spec-format spec-clarity » et corrige les erreurs de format.
 5. Termine chaque message soit par tes questions, soit par une ligne seule « SPEC PRÊTE » quand le document est écrit et au format.
-6. ${NO_WEB()} (Dans ce cas, n'écris ni questions ni « SPEC PRÊTE ».)`;
+6. ${NO_WEB()} Écris cette ligne dans TON MESSAGE, jamais dans le document, et termine là ce message (ni questions ni
+   « SPEC PRÊTE ») : le pilote lance la recherche et te renvoie la fiche au message suivant. Tu ne lances pas la
+   recherche toi-même.`;
 
 /** Un tour d'agent dans une session donnée (reprise d'un tour à l'autre si même id) ; rend le texte du dernier message. */
 function agentTurn(role, session, message) {
@@ -902,13 +912,22 @@ async function spec() {
   if (!auto) say(`entretien sur ${specFile} : réponds aux questions ; « fin » pour arrêter. Le document est écrit au fil de l'eau.`);
   let message = notes ? `Rédige le besoin à partir des notes ${notes}.` : `Commence : lis ${specFile}, puis pose tes premières questions.`;
   let fixes = 0;
+  const handled = [];
   for (let turn = 1; turn <= 40; turn++) {
     say("(le modèle travaille…)");
     const t = agentTurn("spec", session, message);
     if (t.error) { say(`erreur du modèle : ${t.error}`); break; }
     console.log(`\n${t.text.trim()}\n`);
-    const need = missingSource(t.text);
-    if (need && turn < 40) { message = sourceAnswer(need, autoResearch(need, "SPEC")); writeFileSync(TASK, SPEC_MISSION(specFile, notes, auto)); continue; }
+    // Demandes de source : dans le message, ou écrites (à tort) dans le document. Chacune n'est traitée qu'une fois.
+    const docText = existsSync(join(ROOT, specFile)) ? readFileSync(join(ROOT, specFile), "utf8") : "";
+    const needs = [];
+    for (const n of [...missingSources(t.text), ...missingSources(docText)]) if (!handled.some((h) => sameQuestion(h, n))) { handled.push(n); needs.push(n); }
+    if (needs.length && turn < 40) {
+      const answers = needs.map((n) => sourceAnswer(n, autoResearch(n, "SPEC")));
+      writeFileSync(TASK, SPEC_MISSION(specFile, notes, auto));
+      message = `${answers.join("\n\n")}\n\n${missingSources(docText).length ? `Remplace dans ${specFile} chaque ligne « SOURCE MANQUANTE » : par la règle tirée de la fiche (cite son Id, ex. « fiche auto-…, F3 »), ou, si la fiche ne répond pas, par [NEEDS CLARIFICATION: …]. ` : ""}Puis continue l'entretien.`;
+      continue;
+    }
     if (/^\s*SPEC PR[ÊE]TE\s*$/m.test(t.text) || auto) {
       const g = runGates(cfg, ROOT, { names: ["spec-format", "spec-clarity"], record: false });
       const fmt = g.results.find((r) => r.name === "spec-format"), clar = g.results.find((r) => r.name === "spec-clarity");
